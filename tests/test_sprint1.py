@@ -5,6 +5,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from bikeflow.model import add_features, encode_stations, feature_columns, run_training
 
@@ -335,7 +336,8 @@ def test_map_and_station_detail_expose_states_and_suggestions(tiny_dataset, tmp_
     row = mapped["stations"][0]
     assert row["latitude"] == 40.71 and row["name"] == "Alpha"
     assert isinstance(row["suggested_bikes"], int)
-    assert row["state"] in {"normal", "warning", "critical", "unavailable"}
+    assert row["state"] in {"normal", "warning", "critical", "unavailable", "degraded"}
+    assert {"risk_score", "p_empty", "p_full", "target_bikes"} <= set(row)
 
     detail = client.get("/stations/a").json()
     assert detail["station"]["capacity"] == 25
@@ -375,7 +377,13 @@ def test_history_reads_archived_polls_and_replay_returns_recorded_predictions(
     assert replay["replay"] is True
     assert replay["snapshot"]["poll_id"] == "poll1"
     recorded = [row for row in replay["stations"] if row["station_id"] == "a"][0]
-    assert recorded["recommendation"] in {"add_bikes", "remove_bikes", "monitor"}
+    assert recorded["recommendation"] in {
+        "add_bikes",
+        "remove_bikes",
+        "monitor",
+        "inspect",
+        "unavailable",
+    }
     assert recorded["forecast_departures"] is not None
     assert recorded["issued_at"] and recorded["state"]
     assert client.get("/replay/unknown").status_code == 404
@@ -423,3 +431,20 @@ def test_map_logs_once_per_target_window(tiny_dataset, tmp_path):
     assert store.count_predictions() == first
     assert client.get("/map?horizon=60").status_code == 200
     assert store.count_predictions() == first + 1
+
+
+def test_stochastic_assessment_matches_capacity_and_flow():
+    from bikeflow.api import assess_stations
+
+    states = [
+        {"num_bikes_available": 14, "num_docks_available": 0, "capacity": 19},
+        {"num_bikes_available": 2, "num_docks_available": 0, "capacity": 22},
+        {"num_bikes_available": 20, "num_docks_available": 20, "capacity": 40},
+    ]
+    assessed = assess_stations(states, [0.0, 0.0, 1.0], [1.0, 0.0, 1.0])
+    full, broken, balanced = assessed
+    assert full["recommendation"] == "remove_bikes" and full["suggested_bikes"] == -4
+    assert full["state"] == "critical" and full["risk_score"] == pytest.approx(1.0, abs=0.05)
+    assert broken["recommendation"] == "inspect" and broken["state"] == "degraded"
+    assert broken["suggested_bikes"] == 0
+    assert balanced["recommendation"] == "monitor" and balanced["suggested_bikes"] == 0

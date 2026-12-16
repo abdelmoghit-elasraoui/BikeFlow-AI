@@ -3,6 +3,7 @@ import {
   STATE_LABELS,
   RECOMMENDATION_LABELS,
   formatNumber,
+  formatPercent,
   formatQuantity,
   formatUtc,
   formatLocal,
@@ -63,7 +64,10 @@ function ForecastCard({ horizon, forecast, active }) {
         <div><dt>Arrivals</dt><dd>{formatNumber(forecast.forecast_arrivals, 2)}</dd></div>
         <div><dt>Bikes after</dt><dd>{formatNumber(forecast.expected_bikes_after, 1)}</dd></div>
         <div><dt>Docks after</dt><dd>{formatNumber(forecast.expected_docks_after, 1)}</dd></div>
-        <div><dt>Warning score</dt><dd>{formatNumber(forecast.warning_score, 2)}</dd></div>
+        <div><dt>Risk (blocked trips)</dt><dd>{formatNumber(forecast.risk_score, 2)}</dd></div>
+        <div><dt>Target bikes</dt><dd>{forecast.target_bikes ?? '—'}</dd></div>
+        <div><dt>P(empty)</dt><dd>{formatPercent(forecast.p_empty)}</dd></div>
+        <div><dt>P(full)</dt><dd>{formatPercent(forecast.p_full)}</dd></div>
       </dl>
       <p className="meta-line">
         Model <code>{forecast.model_version || '—'}</code> · issued {formatUtc(forecast.issued_at)} · target{' '}
@@ -128,10 +132,13 @@ export default function StationDetail({ detail, history, replay, activeHorizon }
         <li>Each forecast targets the next full 30- or 60-minute UTC window, not “now”.</li>
         <li>Features: calendar, archived hourly weather forecast, US federal holidays and station context.</li>
         <li>
-          Warning score = expected shortage + overflow + 0.1 × flow. It ranks stations; it is not a calibrated
-          probability.
+          Risk = expected blocked departures plus blocked arrivals in the window, from independent Poisson
+          models of the forecast flows (Skellam net change). It is a number of trips per window, not a capped score.
         </li>
-        <li>Recommended quantity is derived from the expected shortage or overflow after the window.</li>
+        <li>
+          Suggested quantity is the move that minimises that expected loss across the station&apos;s active slots;
+          the target bikes count is shown next to it. Degraded stations are marked inspect instead.
+        </li>
         {replay ? <li>Replay view: the numbers are recorded predictions, not a live recomputation.</li> : null}
       </ul>
     </section>

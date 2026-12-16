@@ -10,7 +10,6 @@ and sharing one connection across FastAPI's worker threads caused read hangs.
 
 import gzip
 import json
-import math
 import os
 import threading
 import time
@@ -27,12 +26,60 @@ from .features import build as build_feature_groups
 from .gbfs import utc_now
 from .live import CORRECTION_FEATURES, serving_features
 from .model import feature_columns
+from .scoring import classify_stations, score_stations
 from .store import Store
 from .weather import load_live
 
 _state_lock = threading.Lock()
-LOW_WATER = 3.0
 SNAPSHOT_CACHE_SECONDS = 30
+
+
+def _eligible(row):
+    return (
+        all(row.get(k) for k in ("is_installed", "is_renting", "is_returning"))
+        and (row.get("num_bikes_available", 0) + row.get("num_docks_available", 0)) > 0
+    )
+
+
+def assess_stations(states_list, departures, arrivals):
+    """Stochastic risk and recommendations for a batch of stations.
+
+    ``states_list`` holds the snapshot rows (bikes, docks, capacity); the
+    forecast arrays are the model's expected flows for the target window.
+    """
+    bikes = [int(state.get("num_bikes_available", 0) or 0) for state in states_list]
+    docks = [int(state.get("num_docks_available", 0) or 0) for state in states_list]
+    capacities = [int(state.get("capacity", 0) or 0) for state in states_list]
+    scored = score_stations(bikes, docks, capacities, departures, arrivals)
+    recommendations, states = classify_stations(
+        bikes, docks, capacities, scored["risk_score"], scored["suggested_bikes"]
+    )
+    assessments = []
+    for index, (recommendation, state_name) in enumerate(zip(recommendations, states)):
+        suggested = int(scored["suggested_bikes"][index])
+        if recommendation in ("inspect", "unavailable"):
+            suggested = 0
+        assessments.append(
+            {
+                "bikes": bikes[index],
+                "docks": docks[index],
+                "capacity": capacities[index],
+                "risk_score": max(0.0, float(scored["risk_score"][index])),
+                "p_empty": float(scored["p_empty"][index]),
+                "p_full": float(scored["p_full"][index]),
+                "expected_bikes_shortfall": max(
+                    0.0, float(scored["expected_bikes_shortfall"][index])
+                ),
+                "expected_docks_shortfall": max(
+                    0.0, float(scored["expected_docks_shortfall"][index])
+                ),
+                "target_bikes": int(scored["target_bikes"][index]),
+                "suggested_bikes": suggested,
+                "recommendation": recommendation,
+                "state": state_name,
+            }
+        )
+    return assessments
 
 
 def _raw_path(data_dir, raw_path):
@@ -99,33 +146,6 @@ def load_models(models_dir):
             path = Path(models_dir) / f"{horizon}min_{flow}.txt"
             models[(horizon, flow)] = lgb.Booster(model_file=str(path)) if path.exists() else None
     return models
-
-
-def _eligible(row):
-    return (
-        all(row.get(k) for k in ("is_installed", "is_renting", "is_returning"))
-        and (row.get("num_bikes_available", 0) + row.get("num_docks_available", 0)) > 0
-    )
-
-
-def suggested_bikes(shortage, overflow, recommendation):
-    """Bikes to add (positive) or remove (negative); 0 for monitor/unavailable."""
-    if recommendation == "add_bikes":
-        return int(math.ceil(shortage - 1e-9))
-    if recommendation == "remove_bikes":
-        return -int(math.ceil(overflow - 1e-9))
-    return 0
-
-
-def warning_state(warning, recommendation):
-    """Map the priority heuristic to the dashboard's four states."""
-    if recommendation == "unavailable":
-        return "unavailable"
-    if recommendation in ("add_bikes", "remove_bikes") and warning >= 1.5:
-        return "critical"
-    if warning > 0.1:
-        return "warning"
-    return "normal"
 
 
 def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
@@ -259,28 +279,20 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         stale = (
             pd.Timestamp.now(tz="UTC") - pd.Timestamp(snapshot["retrieved_at"])
         ).total_seconds() > 600
-        for i, station_id in enumerate(station_ids):
-            # Trips cannot be negative; regression can emit small negatives.
-            dep = max(0.0, float(predictions["departures"][i]))
-            arr = max(0.0, float(predictions["arrivals"][i]))
-            state = stations.get(station_id, {})
-            bikes = state.get("num_bikes_available", 0)
-            docks = state.get("num_docks_available", 0)
-            net = bikes + arr - dep
-            expected_bikes = max(0.0, net)
+        # Trips cannot be negative; regression can emit small negatives.
+        dep_values = [max(0.0, float(value)) for value in predictions["departures"]]
+        arr_values = [max(0.0, float(value)) for value in predictions["arrivals"]]
+        states_list = [stations.get(station_id, {}) for station_id in station_ids]
+        assessments = assess_stations(states_list, dep_values, arr_values)
+        for station_id, dep, arr, state, assessment in zip(
+            station_ids, dep_values, arr_values, states_list, assessments
+        ):
+            bikes = assessment["bikes"]
+            docks = assessment["docks"]
+            expected_bikes = max(0.0, bikes + arr - dep)
             expected_docks = max(0.0, docks + dep - arr)
-            shortage = max(0.0, LOW_WATER - expected_bikes) if docks > 0 else 0.0
-            overflow = max(0.0, LOW_WATER - expected_docks) if bikes > 0 else 0.0
-            warning = shortage + overflow + 0.1 * (dep + arr)
-            if shortage > 0 and shortage >= overflow:
-                recommendation = "add_bikes"
-            elif overflow > 0:
-                recommendation = "remove_bikes"
-            elif bikes == 0 and docks == 0:
-                recommendation = "unavailable"
-            else:
-                recommendation = "monitor"
-            suggested = suggested_bikes(shortage, overflow, recommendation)
+            recommendation = assessment["recommendation"]
+            risk = assessment["risk_score"]
             rows.append(
                 (
                     issued,
@@ -291,7 +303,7 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                     snapshot["poll_id"],
                     dep,
                     arr,
-                    warning,
+                    risk,
                     recommendation,
                 )
             )
@@ -311,16 +323,20 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                     "current_docks": docks,
                     "expected_bikes_after": round(expected_bikes, 2),
                     "expected_docks_after": round(expected_docks, 2),
-                    "estimated_bikes_after": round(net, 2),
-                    "warning_score": warning,
+                    "risk_score": round(risk, 4),
+                    "p_empty": round(assessment["p_empty"], 4),
+                    "p_full": round(assessment["p_full"], 4),
+                    "expected_bikes_shortfall": round(assessment["expected_bikes_shortfall"], 4),
+                    "expected_docks_shortfall": round(assessment["expected_docks_shortfall"], 4),
+                    "target_bikes": assessment["target_bikes"],
+                    "suggested_bikes": assessment["suggested_bikes"],
                     "recommendation": recommendation,
-                    "suggested_bikes": suggested,
-                    "state": warning_state(warning, recommendation),
+                    "state": assessment["state"],
                     "model_fallback": used_fallback,
                     "name": state.get("name"),
                     "latitude": state.get("latitude"),
                     "longitude": state.get("longitude"),
-                    "capacity": state.get("capacity"),
+                    "capacity": assessment["capacity"],
                 }
             )
         if log:
@@ -419,7 +435,9 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         target = pd.Timestamp.now(tz="UTC").ceil(f"{horizon}min").isoformat()
         log = not store.window_logged(target, horizon, metadata["version"])
         scored = score_batch(candidates, horizon, snapshot, rows, log=log)
-        scored.sort(key=lambda item: item["warning_score"], reverse=True)
+        scored.sort(
+            key=lambda item: (item["risk_score"], abs(item["suggested_bikes"])), reverse=True
+        )
         return {
             "snapshot": snapshot,
             "model_version": metadata["version"],
@@ -513,7 +531,12 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
 
     @app.get("/replay/{poll_id}")
     def replay(poll_id: str, horizon: int = Query(30, ge=30, le=60)):
-        """Recorded snapshot + recorded predictions, in the live /map shape."""
+        """Recorded snapshot + recorded predictions, in the live /map shape.
+
+        The stored flows are re-scored with the current stochastic model and
+        the snapshot's station state, so replay shows the same risk fields as a
+        live map.
+        """
         horizon = 30 if horizon < 45 else 60
         poll = store.poll_by_id(poll_id)
         if poll is None:
@@ -522,56 +545,73 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         if states is None:
             raise HTTPException(503, "Raw snapshot is not available for this poll")
         recorded = {row["station_id"]: row for row in store.predictions_for_poll(poll_id, horizon)}
+        recorded_ids = [station_id for station_id in states if station_id in recorded]
+        assessments = {}
+        if recorded_ids:
+            scored = assess_stations(
+                [states[station_id] for station_id in recorded_ids],
+                [float(recorded[station_id]["departures"]) for station_id in recorded_ids],
+                [float(recorded[station_id]["arrivals"]) for station_id in recorded_ids],
+            )
+            assessments = dict(zip(recorded_ids, scored))
         stations_out = []
         for station_id, state in states.items():
             eligible = _eligible(state)
             if not eligible and station_id not in recorded:
                 continue
-            bikes = state.get("num_bikes_available", 0)
-            docks = state.get("num_docks_available", 0)
+            bikes = int(state.get("num_bikes_available", 0) or 0)
+            docks = int(state.get("num_docks_available", 0) or 0)
+            capacity = int(state.get("capacity", 0) or 0)
             row = {
                 "station_id": station_id,
                 "name": state.get("name"),
                 "latitude": state.get("latitude"),
                 "longitude": state.get("longitude"),
-                "capacity": state.get("capacity"),
+                "capacity": capacity,
                 "current_bikes": bikes,
                 "current_docks": docks,
                 "expected_bikes_after": None,
                 "expected_docks_after": None,
-                "estimated_bikes_after": None,
                 "forecast_departures": None,
                 "forecast_arrivals": None,
-                "warning_score": None,
+                "risk_score": None,
+                "p_empty": None,
+                "p_full": None,
+                "expected_bikes_shortfall": None,
+                "expected_docks_shortfall": None,
+                "target_bikes": None,
                 "recommendation": "unavailable" if not eligible else None,
                 "suggested_bikes": 0,
                 "state": "unavailable" if not eligible else "unknown",
             }
             prediction = recorded.get(station_id)
-            if prediction:
-                dep = prediction["departures"]
-                arr = prediction["arrivals"]
-                net = bikes + arr - dep
-                expected_bikes = max(0.0, net)
-                expected_docks = max(0.0, docks + dep - arr)
-                shortage = max(0.0, LOW_WATER - expected_bikes) if docks > 0 else 0.0
-                overflow = max(0.0, LOW_WATER - expected_docks) if bikes > 0 else 0.0
-                recommendation = prediction["recommendation"]
-                warning = prediction["warning_score"]
+            assessment = assessments.get(station_id)
+            if prediction and assessment:
+                dep = float(prediction["departures"])
+                arr = float(prediction["arrivals"])
                 row.update(
                     {
                         "forecast_departures": dep,
                         "forecast_arrivals": arr,
-                        "expected_bikes_after": round(expected_bikes, 2),
-                        "expected_docks_after": round(expected_docks, 2),
-                        "estimated_bikes_after": round(net, 2),
-                        "warning_score": warning,
-                        "recommendation": recommendation,
-                        "suggested_bikes": suggested_bikes(shortage, overflow, recommendation),
-                        "state": warning_state(warning, recommendation),
+                        "expected_bikes_after": round(max(0.0, bikes + arr - dep), 2),
+                        "expected_docks_after": round(max(0.0, docks + dep - arr), 2),
+                        "risk_score": round(assessment["risk_score"], 4),
+                        "p_empty": round(assessment["p_empty"], 4),
+                        "p_full": round(assessment["p_full"], 4),
+                        "expected_bikes_shortfall": round(
+                            assessment["expected_bikes_shortfall"], 4
+                        ),
+                        "expected_docks_shortfall": round(
+                            assessment["expected_docks_shortfall"], 4
+                        ),
+                        "target_bikes": assessment["target_bikes"],
+                        "suggested_bikes": assessment["suggested_bikes"],
+                        "recommendation": assessment["recommendation"],
+                        "state": assessment["state"],
                         "issued_at": prediction["issued_at"],
                         "target_window_utc": prediction["target_window_utc"],
                         "model_version": prediction["model_version"],
+                        "model_fallback": False,
                     }
                 )
             stations_out.append(row)
@@ -590,6 +630,10 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
     @app.get("/predictions")
     def predictions(limit: int = Query(20, ge=1, le=200)):
         rows = store.recent_predictions(limit)
+        for row in rows:
+            # The column predates the stochastic scorer; the value is the
+            # expected blocked-trips risk.
+            row["risk_score"] = row.pop("warning_score", None)
         return {"count": len(rows), "predictions": rows}
 
     dashboard = Path(

@@ -29,6 +29,7 @@ export const STATE_COLORS = {
   normal: '#2e7d32',
   warning: '#ef8a00',
   critical: '#c62828',
+  degraded: '#6d4c41',
   unavailable: '#757575',
   unknown: '#90a4ae',
 }
@@ -37,6 +38,7 @@ export const STATE_LABELS = {
   normal: 'Normal',
   warning: 'Warning',
   critical: 'Critical',
+  degraded: 'Degraded (inspect)',
   unavailable: 'Unavailable',
   unknown: 'No prediction',
 }
@@ -45,6 +47,7 @@ export const RECOMMENDATION_LABELS = {
   add_bikes: 'Add bikes',
   remove_bikes: 'Remove bikes',
   monitor: 'Monitor',
+  inspect: 'Inspect station',
   unavailable: 'Unavailable',
 }
 
@@ -72,4 +75,9 @@ export function formatLocal(iso) {
 export function formatNumber(value, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
   return Number(value).toFixed(digits)
+}
+
+export function formatPercent(value, digits = 0) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
+  return `${(Number(value) * 100).toFixed(digits)}%`
 }
