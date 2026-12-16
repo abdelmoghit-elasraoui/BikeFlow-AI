@@ -177,3 +177,27 @@ journalctl -u bikeflow-api -n 5 --no-pager
 
 Retention: predictions older than 30 days are deleted by the daily timer and at
 API startup. Raw snapshots, polls and errors are kept.
+
+## Dashboard
+
+The built frontend is static files in `dashboard/dist`, served by the API at
+`/dashboard/`. Build on the Mac and copy the bundle:
+
+```bash
+cd dashboard && npm ci && npm run build
+rsync -az --delete dashboard/dist/ bikeflow:/srv/bikeflow/dashboard/dist/
+```
+
+`bikeflow-api` mounts `dashboard/dist` relative to `/srv/bikeflow` (or
+`BIKEFLOW_DASHBOARD_DIR`). Verify with `curl -s localhost:8000/dashboard/`; `/`
+redirects there. The dashboard calls `/map`, `/stations/...` and `/replay` on
+the same origin.
+
+## Retention and storage
+
+- `bikeflow-prune.service` / `.timer` runs `bikeflow prune-predictions` daily at
+  04:15; the API also prunes at startup. Predictions older than 30 days
+  (`BIKEFLOW_PREDICTIONS_RETENTION_DAYS`) are deleted; raw snapshots and poll
+  metadata are kept.
+- Bulk endpoints (`/map`, `/queue`) log predictions once per target window and
+  horizon; later calls in the same window do not add rows.

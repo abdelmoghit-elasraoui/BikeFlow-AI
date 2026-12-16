@@ -228,6 +228,44 @@ high calendar forecast. The November trip archive is what makes it transferable.
 
 
 
+## Sprint 2: PostgreSQL, retention and the dashboard
+
+```sh
+# Storage backend is chosen by one environment variable. Unset -> SQLite in data/.
+export BIKEFLOW_DATABASE_URL="postgresql://bikeflow:<password>@127.0.0.1:5432/bikeflow"
+export BIKEFLOW_PREDICTIONS_RETENTION_DAYS=30
+
+# Copy polls, errors and predictions from a SQLite file into any store URL:
+uv run bikeflow migrate-store --sqlite data/observations.sqlite --to "$BIKEFLOW_DATABASE_URL"
+
+# Delete predictions past the retention period (raw snapshots are never pruned):
+uv run bikeflow prune-predictions --days 30
+```
+
+Predictions are deduplicated on (snapshot, target window, horizon, station,
+model). The bulk endpoints (`/map`, `/queue`) log the first call per target
+window and serve later calls in the same window without logging again, so a
+60-second dashboard poll cannot grow the table without bound.
+
+### Dashboard
+
+React + Vite + Leaflet, served by the API at `/dashboard/` when built:
+
+```sh
+cd dashboard && npm install && npm run dev    # dev server, proxies the API to 127.0.0.1:8000
+cd dashboard && npm run build                 # production bundle in dashboard/dist
+uv run bikeflow serve --version v5 --port 8000  # serves the built bundle at /dashboard/
+```
+
+The dashboard shows the station map coloured normal / warning / critical /
+unavailable, the ranked queue with recommendation and suggested quantity,
+station detail with both horizons (departures, arrivals, expected state, model
+version, issued and target timestamps, assumptions), 60-minute availability
+sparkline, loading / stale / unavailable / fallback-model states, and a recorded
+replay mode with an explicit REPLAY banner. New API endpoints:
+`/map`, `/stations/{id}`, `/stations/{id}/history`, `/replay`, and
+`/replay/{poll_id}`.
+
 ## Data sources and interpretation
 
 - [Citi Bike trip data and data-use policy](https://citibikenyc.com/system-data)

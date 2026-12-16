@@ -108,7 +108,7 @@ credible 60-minute gain and proved the underfitting diagnosis.
 | Nov 2026 | Host move to Sydney | Collector, API, 29k snapshots and models moved to the Sydney VPS; London host retired; data on a separate 100 GB disk |
 | 19 Nov 2026 | Session 6 — live audit + Sprint 2 | Audit card for the guest evaluator; 13-month targets; `v2` (L1 + offset); live-state correction built and gated; archive recovered; `v3` weather trained and deployed; slice analysis |
 | 20 Nov 2026 | Sprint 2 — feature architecture | `v4` declarative feature groups, holidays, station context, extended weather, median offset, shrinkage; `v5` capacity check; PR #23 merged; `v5` deployed |
-| 16 Dec 2026 | This document | Collector has run continuously: 68,151 polls, 68,238 raw snapshots, 68,375 logged predictions; `v5` serving; November 2026 trip archive now published on S3 and waiting to be pulled |
+| 16 Dec 2026 | Sprint 2 completed | PostgreSQL behind `store.py` (SQLite fallback) with retention and prediction dedup; React dashboard served at `/dashboard/` with map, queue, station detail and replay; raw archive moved to `/data/bikeflow_raw/gbfs` after root hit 93%; all ten Sprint 2 cards Done; this document |
 
 Git history: 61 commits on `main` before this document. Issue and PR workflow introduced at the
 coach's request: Sprint 1 cards converted to issues #3–#20, #21 for the
@@ -416,12 +416,17 @@ the reason written in the file. Re-gate when November labels arrive.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /health` | status, `model_version`, dataset hash, has_snapshot |
+| `GET /health` | status, `model_version`, dataset hash, has_snapshot, `model_fallback`, `storage` |
 | `GET /freshness` | snapshot age, `stale` flag, station count |
-| `GET /stations` | latest eligible stations with bikes/docks/disabled counts |
-| `GET /forecasts/{station_id}?horizon=30\|60` | flows, current/expected state, warning score, recommendation, snapshot provenance |
+| `GET /stations` | latest eligible stations with bikes/docks/disabled counts, name, coordinates, capacity |
+| `GET /stations/{id}` | current state plus both 30- and 60-minute forecasts |
+| `GET /stations/{id}/history?minutes=&poll_id=` | archived availability for the sparkline (default last 60 minutes) |
+| `GET /forecasts/{station_id}?horizon=30\|60` | flows, current/expected state, warning score, recommendation, suggested quantity, snapshot provenance |
+| `GET /map?horizon=` | every eligible station with forecast, state, coordinates and suggestion |
 | `GET /queue?horizon=&limit=` | stations ranked by warning score |
+| `GET /replay`, `GET /replay/{poll_id}?horizon=` | recorded moments and recorded snapshot + predictions in the `/map` shape |
 | `GET /predictions?limit=` | the persisted prediction log |
+| `GET /dashboard/` | the built React dashboard (when `dashboard/dist` exists) |
 | `GET /openapi.json`, `/docs` | schema and interactive docs |
 
 Serving logic:
@@ -460,9 +465,11 @@ Serving logic:
 | `src/bikeflow/weather.py` | Open-Meteo historical + live forecast cache, hourly join, derived features |
 | `src/bikeflow/model.py` | training, offsets (mean/median), shrinkage, per-key helper, evaluation, artifacts |
 | `src/bikeflow/live.py` | live-state features, correction trainer, promotion gate, serving features |
-| `src/bikeflow/api.py` | FastAPI app, queue, prediction logging, weather and station context joins |
-| `src/bikeflow/cli.py` | `collect`, `coverage`, `audit-trips`, `session2`, `train`, `train-live`, `live-features`, `weather-fetch`, `weather-collect`, `serve` |
+| `src/bikeflow/api.py` | FastAPI app, queue, map, detail, history, replay, prediction logging, dashboard static mount |
+| `src/bikeflow/store.py` | storage abstraction: SQLite and PostgreSQL, schema, dedup, retention, migration |
+| `src/bikeflow/cli.py` | `collect`, `coverage`, `audit-trips`, `session2`, `train`, `train-live`, `live-features`, `weather-fetch`, `weather-collect`, `migrate-store`, `prune-predictions`, `serve` |
 | `src/bikeflow/progress.py` | timestamped progress logging shared by every stage |
+| `dashboard/` | React + Vite + Leaflet app: map, queue, station detail, replay |
 
 ### Feature groups (v4/v5)
 
@@ -508,7 +515,14 @@ data/observations.sqlite            18 MB: polls, errors, predictions
   snapshot archive.
 - **systemd services:** `bikeflow-collector` (poll every 60 s, restart on
   failure), `bikeflow-api` (`serve --version v5`, `127.0.0.1:8000`, restart on
-  failure), `bikeflow-weather.timer` (live forecast archive every 30 min).
+  failure), `bikeflow-weather.timer` (live forecast archive every 30 min),
+  `bikeflow-prune.timer` (daily prediction retention, 30 days).
+- **Database:** PostgreSQL 18 on the VPS, selected by `BIKEFLOW_DATABASE_URL`
+  in `/etc/bikeflow.env` (mode 600, not in Git); SQLite remains the fallback
+  when the variable is unset. Migrated 16 December: 68,178 polls, 128 errors,
+  70,839 predictions deduplicated to 63,495.
+- **Dashboard:** `dashboard/dist` built with Vite and served by FastAPI at
+  `/dashboard/`; `/` redirects there.
 - **Storage move (16 December 2026):** the live raw archive (68,249 files,
   14 GB) was moved from the 19 GB root disk to `/data/bikeflow_raw/gbfs` and
   symlinked at `/srv/bikeflow/data/raw/gbfs`, after root reached 93% full.
@@ -660,12 +674,17 @@ November onward and unlocks:
    motivated the live correction can be measured directly instead of through
    the proxy.
 
-### Sprint 2 remaining
+### Sprint 2 — completed 16 December 2026
 
-- React dashboard: station map, normal/warning/critical states, both horizons,
-  ranked queue, station detail, freshness, recorded replay.
-- PostgreSQL behind a storage abstraction (SQLite→Postgres as configuration).
-- Predictions retention/deduplication (`/queue` writes ~2,500 rows per call).
+- PostgreSQL behind `store.py` with the same schema and queries as SQLite;
+  `BIKEFLOW_DATABASE_URL` switches backends; migration and dedup verified.
+- Prediction growth control: snapshot-key dedup, a target-window guard for
+  `/map` and `/queue` (first call per window logs, later calls serve), and a
+  30-day retention rule run at startup and by `bikeflow-prune.timer`.
+- React dashboard served at `/dashboard/`: map with states, ranked queue with
+  suggestions, station detail with both horizons/assumptions/sparkline, live and
+  recorded replay modes, loading/stale/unavailable/fallback states.
+- Detail and current state in `reports/session-7/REPORT.md`.
 
 ### Sprint 3 — robustness, security, evaluation
 

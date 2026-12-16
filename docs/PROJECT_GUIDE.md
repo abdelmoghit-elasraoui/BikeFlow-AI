@@ -72,23 +72,30 @@ Four environments are involved:
 
 ### What runs where
 
-**VPS — two systemd services** (Ubuntu 26.04, Sydney):
+**VPS — services** (Ubuntu 26.04, Sydney):
 
 1. `bikeflow-collector`
    ```
    /srv/bikeflow/.venv/bin/bikeflow collect --count 0 --interval 60
    ```
    Every ~60 seconds: download GBFS discovery, station information, and
-   station status; write a compressed raw snapshot to `/data/gbfs`; insert a
-   row into SQLite; log one JSON line to journald.
+   station status; write a compressed raw snapshot to `/data/bikeflow_raw/gbfs`;
+   insert a row into PostgreSQL (or SQLite without `BIKEFLOW_DATABASE_URL`); log
+   one JSON line to journald.
 
 2. `bikeflow-api`
    ```
-   /srv/bikeflow/.venv/bin/bikeflow serve --version v1 \
+   /srv/bikeflow/.venv/bin/bikeflow serve --version v5 \
      --host 127.0.0.1 --port 8000
    ```
    Loads the four LightGBM models, reads the newest snapshot, serves JSON
-   endpoints, and writes every forecast to the `predictions` table.
+   endpoints and the React dashboard at `/dashboard/`, and writes forecasts to
+   the `predictions` table in PostgreSQL.
+
+3. `bikeflow-weather.timer` — archives the live hourly forecast every 30 minutes
+   to `data/weather/live_forecast.parquet`.
+4. `bikeflow-prune.timer` — daily prediction retention (default 30 days). Raw
+   snapshots are never pruned.
 
 **Mac — interactive work:**
 
@@ -602,35 +609,53 @@ can produce empty replies.
 ```
 src/bikeflow/
   gbfs.py        feed discovery, HTTP fetch, validation, timestamps
-  collector.py   raw snapshots, SQLite index, coverage, failure logging
+  collector.py   raw snapshots, index, coverage, failure logging
   trips.py       monthly ZIP audit, station mapping, diagnostics
   session2.py    Parquet targets, eligibility spans, baseline v0
-  model.py       feature engineering, LightGBM training, comparison
-  api.py         FastAPI app, scoring, queue, prediction log
+  features.py    named feature groups shared by training and serving
+  weather.py     Open-Meteo historical/live forecast cache and hourly join
+  model.py       training, offsets, calibration, comparison, artifacts
+  live.py        live-state features, correction trainer, promotion gate
+  store.py       storage abstraction: SQLite and PostgreSQL, dedup, retention
+  api.py         FastAPI app, scoring, queue, replay, prediction log, dashboard
   cli.py         command line entry points
+  progress.py    timestamped progress logging
+dashboard/       React + Vite + Leaflet app (source; build goes to dist/)
 tests/
   test_data_foundation.py   collector, mapping, audit, DST
   test_session2.py          targets, eligibility, no-leakage baseline
-  test_sprint1.py           features, artifacts, API, prediction ordering
+  test_features.py          feature groups, holidays, station context
+  test_weather.py           weather cache, join, live archive
+  test_live.py              live correction, gate, serving path
+  test_store.py             SQLite/PostgreSQL store, dedup, retention, migration
+  test_sprint1.py           training, artifacts, API, dashboard API, replay
 docs/
   eligibility.md            the three eligibility rules
+  PROJECT_GUIDE.md          this guide
 ops/
-  vps-collector.md          VPS setup, tasks, tunnel, retention
+  ubuntu-host.md            VPS setup, PostgreSQL, dashboard, tunnel
+  bikeflow-*.service/.timer systemd units
 reports/
-  sprint1/                  report, metrics, verification commands
-data/                       ignored: raw snapshots, SQLite, Parquet, models
+  first-session/            session 1 report and artifacts (local)
+  session-4/                host migration and storage fix
+  session-6/                audit card
+  session-7/                Sprint 2 storage + dashboard report
+  sprint1/, sprint2/        model reports, metrics, verification commands
+road_so_far.md              full project narrative
+data/                       ignored: raw snapshots, PostgreSQL/SQLite, Parquet, models
 ```
 
 ---
 
 ## 8. Roadmap
 
-**Sprint 2 — integration and frontend.** React dashboard with station map,
-normal/warning/critical states, both horizons, ranked queue, station detail,
-data-freshness indicators, and a recorded replay for demo reliability. Also
-scheduled: weather join (no leakage), PostgreSQL. The trip extension was
-completed on 19 November 2026 at thirteen months rather than twelve, with `v2`
-retrained and deployed; see `reports/sprint2/REPORT.md`.
+**Sprint 2 — integration and frontend (completed 16 December 2026).** React
+dashboard with station map, normal/warning/critical states, both horizons,
+ranked queue, station detail, freshness indicators and recorded replay;
+weather join; PostgreSQL behind a storage abstraction with retention; prediction
+dedup and growth control. The trip extension was completed on 19 November 2026
+at thirteen months rather than twelve. Reports: `reports/sprint2/REPORT.md`
+(models) and `reports/session-7/REPORT.md` (storage and dashboard).
 
 **Sprint 3 — robustness, security, evaluation.** JWT auth with roles, rate
 limiting, validation, explicit fallback to the baseline model, warning-quality
@@ -793,6 +818,16 @@ resolved. Commit hashes refer to the `main` branch.
 
 ### 11.1 Timeline
 
+**16 December 2026 — Sprint 2 completed**
+- Storage abstraction (`store.py`): SQLite or PostgreSQL via
+  `BIKEFLOW_DATABASE_URL`; PostgreSQL 18 installed on the VPS; migration copied
+  68,178 polls, 128 errors and 70,839 predictions, deduplicated to 63,495.
+- Prediction dedup on snapshot-level keys, a target-window guard for `/map` and
+  `/queue`, and a 30-day retention rule with `bikeflow-prune.timer`.
+- React dashboard (map, ranked queue, station detail, replay) and its API
+  endpoints, served at `/dashboard/`.
+- All ten Sprint 2 cards Done. Report: `reports/session-7/REPORT.md`.
+
 **6 October 2026 — Session 1: data foundation**
 - Python 3.12, `uv`, installable CLI, pytest and ruff.
 - GBFS discovery and collector: raw gzip snapshots, SQLite poll index, feed and
@@ -920,23 +955,31 @@ resolved. Commit hashes refer to the `main` branch.
 - Thirteen months of trips (50.5M) with `v2` models: L1 objective, per-key
   offset tables, explicit unknown station code, deployed and scored against the
   same baseline.
-- 18 automated tests and lint/format checks.
+- PostgreSQL storage behind one `Store` interface (SQLite fallback), with
+  prediction dedup, a target-window logging guard and a 30-day retention rule.
+- React dashboard (map, queue, station detail, replay, edge states) served at
+  `/dashboard/`, plus `/map`, `/stations/{id}`, `/stations/{id}/history`,
+  `/replay` and `/replay/{poll_id}`.
+- 52 automated tests and lint/format checks.
 - Documentation: project guide, eligibility rules, verification pack, host
-  runbooks.
+  runbooks, Sprint 2 report.
 
-### 11.4 Current status (19 November 2026)
+### 11.4 Current status (16 December 2026)
 
-- Collector: active on the Sydney host, one poll per minute, 68,249 raw
+- Collector: active on the Sydney host, one poll per minute, 68,188 raw
   snapshots (14GB, on `/data/bikeflow_raw/gbfs` via symlink) from 16 October,
   2,520 live stations.
-- API: active, snapshot age under 60s, model `v2`.
-- Database: 18MB (polls, errors, predictions). 29,412 of 29,437 indexed polls
-  resolve to a raw file; 112 are truncated (issue 29).
-- Raw archive: 5.8GB, no deletion policy.
-- Models: `v1` (3 months), `v2` (13 months, calendar), `v3` (13 months plus
-  hourly weather, deployed and serving). The live-state correction is trained
-  and deployed but disabled by its gate.
-- Sprint 1: complete with a recorded scope change. Sprint 2: 13-month retrain
-  done; dashboard, weather, PostgreSQL and prediction retention still open.
-- Known growth item: `predictions` grows ~2,500 rows per `/queue` call; retention
-  or dedup is a Sprint 2 task.
+- API: active, snapshot age under 60s, model `v5`, storage `postgres`,
+  `model_fallback: false`; dashboard served at `/dashboard/`.
+- Database: PostgreSQL 18 on the VPS (`polls`, `errors`, `predictions`),
+  migrated from SQLite; predictions retained 30 days by `bikeflow-prune.timer`
+  and startup pruning (44,012 rows at this check).
+- Raw archive: 14GB, no deletion policy.
+- Models: `v1` (3 months), `v2` (13 months, calendar, L1 + offset), `v3`
+  (+ weather), `v4` (feature groups, median offset, calibration), `v5`
+  (1,200 trees, deployed and serving). The live-state correction is trained and
+  deployed but disabled by its gate.
+- Sprint 1: complete. Sprint 2: complete (all ten cards Done); see
+  `reports/session-7/REPORT.md`.
+- Next: Sprint 3 (JWT/roles, rate limits, validation, warning-quality
+  evaluation); Sprint 4 (Docker, CI/CD, object storage, MLflow, drift).

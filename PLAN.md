@@ -149,6 +149,12 @@ Carried from Sprint 1 (recorded scope change): extend trips to 12 months,
 introduce PostgreSQL for metadata/snapshots/predictions/evaluations with a
 retention rule, and add the weather join with cached, no-leakage forecast runs.
 
+**Sprint 2 completed, 16 December 2026.** All ten Sprint 2 cards are Done:
+13-month trips (`v2`–`v5`), weather join (`v3`), PostgreSQL behind the storage
+abstraction with a retention rule, prediction dedup/growth control, and the
+React dashboard with station map, ranked queue, station detail, freshness states
+and recorded replay. Report: `reports/session-7/REPORT.md`.
+
 **Trips extended and model retrained, 19 November 2026.** The window is 13
 calendar months (October 2025-October 2026), not 12: 50,472,470 trips and 2,130
 verified stations, with the untouched test window on 20 October-2 November 2026
