@@ -259,9 +259,11 @@ uv run bikeflow serve --version v5 --port 8000  # serves the built bundle at /da
 
 Risk scoring is stochastic and capacity-aware: forecast departures and arrivals
 are Poisson counts, the net change is Skellam, `risk_score` is the expected
-number of blocked departures plus blocked arrivals in the window, and
-`suggested_bikes` is the move that minimises it (a station with active slots
-below half its capacity is `degraded` / `inspect`). The dashboard shows the
+number of blocked departures plus blocked arrivals in the window, and the
+suggested move is `round(service-level target) − current bikes`, where the
+target is the centre of the 95% Poisson service range (a station with active
+slots below half its capacity is `degraded` / `inspect`). Priority is
+`risk_score + |move| / active slots`. The dashboard shows the
 station map coloured normal / warning / critical / degraded / unavailable, the ranked queue with recommendation and suggested quantity,
 station detail with both horizons (departures, arrivals, expected state, model
 version, issued and target timestamps, assumptions), 60-minute availability

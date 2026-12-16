@@ -553,13 +553,17 @@ Serving logic:
    departures `E[max(0, -(bikes + N))]` plus expected blocked arrivals
    `E[max(0, N - docks)]` — a real number in trips per window, not a capped
    threshold. `p_empty`, `p_full` and both expected shortfalls are returned.
-5. Suggest the integer move `m` in `[0, bikes + docks]` that minimises the same
-   expected blocked trips (moves improving under 0.005 trips are skipped), so a
-   72-bike station with 0 docks and 0.07 expected arrivals moves 1 bike rather
-   than a fixed 3. Stations with active slots below half their capacity are
-   `inspect` (state `degraded`); 0 bikes and 0 docks is `unavailable`.
-6. States: critical at expected blocked trips ≥ 0.5, warning ≥ 0.05, normal
-   otherwise; degraded and unavailable take precedence.
+5. Target: the centre of the 95% Poisson service range on both sides
+   (`req = λ + 1.645√λ`). When both requirements fit in the active slots the
+   target is `(req_bikes + active − req_docks)/2`; otherwise slots split
+   proportionally. Near-zero flows make the target half the active slots, so
+   full/empty stations get capacity-sized moves (e.g. 14 bikes / 0 docks → 6;
+   73 bikes / 0 docks → 36). `suggested_bikes = round(target) − bikes`;
+   `imbalance_ratio = |move| / active`.
+6. Priority `= risk_score + imbalance_ratio`. States: critical when risk ≥ 0.5
+   or imbalance ≥ 0.5; warning when risk ≥ 0.05 or imbalance ≥ 0.25; normal
+   otherwise. Degraded (`inspect`, active slots below half capacity) and
+   `unavailable` (0 bikes + 0 docks) take precedence.
 7. Persist the prediction before the target window with issue time, target
    window, horizon, station, model version, snapshot poll id, flows, risk and
    recommendation. `/map` and `/queue` log once per target window; snapshot
@@ -793,6 +797,8 @@ the proposal states.
 - **Pooled model** — one model for all stations, with station id as a feature.
 - **Risk score** — expected blocked departures plus blocked arrivals in the
   forecast window under a Poisson/Skellam flow model, in trips per window.
+- **Imbalance ratio** — suggested move divided by active slots; combined with
+  risk to rank the queue.
 - **Artifact** — a trained model file plus its metadata, versioned so a
   prediction can always be traced to the exact model and dataset.
 

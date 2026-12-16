@@ -170,6 +170,29 @@ normal; 5 justified moves (three remove, two add) instead of 550 tied at 3.00.
 Tests: 61 passed (9 new scoring tests, including a brute-force match of the
 distribution and the night-time examples).
 
+### Follow-up (same day): capacity-based target and varied quantities
+
+The first stochastic version minimised expected blocked trips directly. At
+04:00 NYC the predicted flows were near zero, so a full station with no expected
+arrivals lost nothing by staying full: the live check showed 1 critical, 2
+warning, 8 degraded and 2,448 normal, with only five nonzero moves. The queue
+looked empty and green.
+
+The decision layer was separated from the probability layer:
+
+- `risk_score` stays expected blocked trips (Poisson/Skellam, uncapped).
+- `target_bikes` is the centre of the 95% Poisson service range
+  (`req = λ + 1.645√λ`); with near-zero flows it is half the active slots. On
+  the live snapshot that gives 2,358 nonzero moves and 74 distinct quantities
+  from −51 to +38 (e.g. 14 bikes / 0 docks → target 6, move −8; 73 bikes /
+  0 docks → target 36, move −37; 3 bikes / 24 docks → target 15, move +12).
+- `imbalance_ratio = |move| / active`, `priority_score = risk + imbalance`;
+  states critical at risk ≥ 0.5 or imbalance ≥ 0.5, warning at 0.05 / 0.25.
+  Live: 198 critical, 1,242 warning, 1,011 normal, 7 degraded.
+- Queue sorts by priority and shows the signed move as the main number; tests
+  now cover the service target, varied quantities and the combined states
+  (62 tests pass).
+
 ## 4. Second baseline decision
 
 The "Poisson/regression second baseline" card was conditional from Sprint 1

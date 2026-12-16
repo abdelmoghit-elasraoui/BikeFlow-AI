@@ -445,16 +445,21 @@ Serving logic:
   convolving the two pmfs. `risk_score` = expected blocked departures
   `E[max(0, -(bikes + N))]` + expected blocked arrivals `E[max(0, N - docks)]`,
   in trips per window and uncapped. `p_empty`, `p_full` and both expected
-  shortfalls are returned. States use expected blocked trips: critical ≥ 0.5,
-  warning ≥ 0.05.
-- **Suggestion** — the integer bike count `m` in `[0, bikes + docks]` that
-  minimises the same expected blocked trips (moves improving less than 0.005
-  trips are skipped). That is capacity-aware: a 72-bike station with 0 docks
-  and 0.07 expected arrivals moves 1 bike, not a fixed 3. `target_bikes` is
-  shown alongside the suggestion. Stations whose active slots are below half
+  shortfalls are returned.
+- **Capacity-based target** — `target_bikes` is the centre of the 95% Poisson
+  service range on both sides (`req = λ + 1.645·√λ`). If both requirements fit,
+  the target is `(req_bikes + active − req_docks) / 2`; otherwise the active
+  slots split proportionally. With near-zero overnight flows the target is half
+  the active slots, so full and empty stations get real, capacity-sized moves:
+  a 14-bike / 0-dock station targets 6 (move −8), a 73-bike / 0-dock station
+  targets 36 (move −37). `suggested_bikes = round(target) − bikes` and
+  `imbalance_ratio = |suggested| / active`.
+- **Priority and states** — `priority_score = risk_score + imbalance_ratio`.
+  Critical when risk ≥ 0.5 or imbalance ≥ 0.5; warning when risk ≥ 0.05 or
+  imbalance ≥ 0.25; normal otherwise. Stations whose active slots are below half
   their reported capacity are `inspect` (state `degraded`) and get no move;
   stations with 0 bikes and 0 docks are `unavailable`.
-- **Recommendation** — `add_bikes` when the optimal move is positive,
+- **Recommendation** — `add_bikes` when the suggested move is positive,
   `remove_bikes` when negative, `monitor` when zero, `inspect` or `unavailable`
   as above.
 - **Prediction log** — every forecast and queue row is written to `predictions`
@@ -484,8 +489,9 @@ Serving logic:
 - **Live view** — Leaflet map of every eligible station coloured normal (green),
   warning (amber), critical (red), degraded (brown, inspect) or unavailable
   (grey); OSM tiles; click a station on the map or in the ranked queue. The
-  queue shows recommendation, suggested quantity and target (`−4 bikes → target
-  10 bikes`) and risk = expected blocked trips; it hides zero-risk monitors.
+  queue is sorted by priority (risk + imbalance), shows the signed move as the
+  main number (`−8 bikes`, `+19 bikes`) with target and risk in the subtitle,
+  and hides rows with no move, risk below 0.01 and no inspection flag.
   The detail panel shows current bikes/docks/capacity, both 30/60-minute
   forecasts (departures, arrivals, expected state, risk, target, P(empty),
   P(full), suggestion), model version and issued/target timestamps, assumptions,
@@ -662,9 +668,14 @@ Peak RSS: 2.9 GB (`v2`, 6 features), 3.8 GB (`v3`, 16 features), 4.8 GB (`v4`,
   minute (~3.5M/day).
 - **No fixed low-water threshold.** The old `LOW_WATER = 3` rule capped every
   score at 3.0 and suggested ±3 for hundreds of stations, including a 2-bike,
-  0-dock, capacity-22 station told to remove 3 bikes. Replaced by the stochastic
-  model above: continuous risk in expected blocked trips, capacity-aware move
-  search, and a degraded/inspect state for stations with disabled capacity.
+  0-dock, capacity-22 station told to remove 3 bikes. Replaced by two layers:
+  stochastic expected blocked trips for probability and a capacity-based
+  service-level target for the move quantity (priority = risk + imbalance), with
+  a degraded/inspect state for stations with disabled capacity.
+- **Target beats risk-minimisation alone.** Minimising expected blocked trips
+  directly collapsed to 0 moves at 04:00 when predicted flows were near zero;
+  the target is the centre of the 95% Poisson service range, so off-balance
+  stations always get a real quantity.
 - **Bike counts are Poisson means.** Model predictions are medians from the L1
   objective, treated as Poisson rates; the risk is a modelled expectation, and
   Sprint 3's warning-quality evaluation is what will test it against outcomes.

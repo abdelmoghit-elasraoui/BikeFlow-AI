@@ -53,6 +53,7 @@ archived metadata history exists.
 Recommendations respect physical possibility: a station with 0 bikes and 0
 docks is `unavailable`; a station whose active slots are below half its
 reported capacity is `degraded` and recommended `inspect` rather than moved.
-Otherwise the suggestion is the bike move that minimises expected blocked
-trips in the window under a Poisson flow model; `risk_score` is that expected
-number of blocked trips (departures plus arrivals), not a capped threshold.
+Otherwise the target is the centre of the 95% Poisson service range for the
+window and the suggestion is `target − current bikes`; `imbalance_ratio` is the
+move relative to active slots, `risk_score` is the expected blocked trips
+(Poisson/Skellam), and the queue ranks by priority = risk + imbalance.
