@@ -418,7 +418,9 @@ def test_dashboard_static_files_are_served_when_built(tiny_dataset, tmp_path):
     dist.mkdir()
     (dist / "index.html").write_text("<html><body>BikeFlow dashboard</body></html>")
     client = TestClient(create_app(models, data_dir, dashboard_dir=dist))
-    assert "BikeFlow dashboard" in client.get("/dashboard/").text
+    page = client.get("/dashboard/")
+    assert "BikeFlow dashboard" in page.text
+    assert "no-store" in page.headers["cache-control"]
     redirect = client.get("/", follow_redirects=False)
     assert redirect.status_code in (302, 307)
     assert redirect.headers["location"] == "/dashboard/"
