@@ -662,4 +662,14 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         def root():
             return RedirectResponse("/dashboard/")
 
+    @app.middleware("http")
+    async def dashboard_cache_headers(request, call_next):
+        # index.html must never be cached: a stale copy points at an old hashed
+        # bundle and the UI then shows old labels against new API fields.
+        response = await call_next(request)
+        if request.url.path in ("/", "/dashboard", "/dashboard/", "/dashboard/index.html"):
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+        return response
+
     return app
