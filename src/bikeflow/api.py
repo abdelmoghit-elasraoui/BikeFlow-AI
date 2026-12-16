@@ -52,19 +52,27 @@ def assess_stations(states_list, departures, arrivals):
     capacities = [int(state.get("capacity", 0) or 0) for state in states_list]
     scored = score_stations(bikes, docks, capacities, departures, arrivals)
     recommendations, states = classify_stations(
-        bikes, docks, capacities, scored["risk_score"], scored["suggested_bikes"]
+        bikes,
+        docks,
+        capacities,
+        scored["risk_score"],
+        scored["suggested_bikes"],
+        scored["imbalance_ratio"],
     )
     assessments = []
     for index, (recommendation, state_name) in enumerate(zip(recommendations, states)):
         suggested = int(scored["suggested_bikes"][index])
+        imbalance = float(scored["imbalance_ratio"][index])
         if recommendation in ("inspect", "unavailable"):
             suggested = 0
+            imbalance = 0.0
+        risk = max(0.0, float(scored["risk_score"][index]))
         assessments.append(
             {
                 "bikes": bikes[index],
                 "docks": docks[index],
                 "capacity": capacities[index],
-                "risk_score": max(0.0, float(scored["risk_score"][index])),
+                "risk_score": risk,
                 "p_empty": float(scored["p_empty"][index]),
                 "p_full": float(scored["p_full"][index]),
                 "expected_bikes_shortfall": max(
@@ -75,6 +83,8 @@ def assess_stations(states_list, departures, arrivals):
                 ),
                 "target_bikes": int(scored["target_bikes"][index]),
                 "suggested_bikes": suggested,
+                "imbalance_ratio": imbalance,
+                "priority_score": risk + imbalance,
                 "recommendation": recommendation,
                 "state": state_name,
             }
@@ -330,6 +340,8 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                     "expected_docks_shortfall": round(assessment["expected_docks_shortfall"], 4),
                     "target_bikes": assessment["target_bikes"],
                     "suggested_bikes": assessment["suggested_bikes"],
+                    "imbalance_ratio": round(assessment["imbalance_ratio"], 4),
+                    "priority_score": round(assessment["priority_score"], 4),
                     "recommendation": recommendation,
                     "state": assessment["state"],
                     "model_fallback": used_fallback,
@@ -435,9 +447,7 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         target = pd.Timestamp.now(tz="UTC").ceil(f"{horizon}min").isoformat()
         log = not store.window_logged(target, horizon, metadata["version"])
         scored = score_batch(candidates, horizon, snapshot, rows, log=log)
-        scored.sort(
-            key=lambda item: (item["risk_score"], abs(item["suggested_bikes"])), reverse=True
-        )
+        scored.sort(key=lambda item: (item["priority_score"], item["risk_score"]), reverse=True)
         return {
             "snapshot": snapshot,
             "model_version": metadata["version"],
@@ -580,6 +590,8 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                 "expected_bikes_shortfall": None,
                 "expected_docks_shortfall": None,
                 "target_bikes": None,
+                "imbalance_ratio": None,
+                "priority_score": None,
                 "recommendation": "unavailable" if not eligible else None,
                 "suggested_bikes": 0,
                 "state": "unavailable" if not eligible else "unknown",
@@ -606,6 +618,8 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                         ),
                         "target_bikes": assessment["target_bikes"],
                         "suggested_bikes": assessment["suggested_bikes"],
+                        "imbalance_ratio": round(assessment["imbalance_ratio"], 4),
+                        "priority_score": round(assessment["priority_score"], 4),
                         "recommendation": assessment["recommendation"],
                         "state": assessment["state"],
                         "issued_at": prediction["issued_at"],

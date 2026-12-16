@@ -6,22 +6,32 @@ means equal to the model's predicted flows. For a station with ``b`` bikes and
 distribution, computed exactly by convolving the two Poisson probability mass
 functions.
 
-The risk of a station is the expected number of **blocked trips** in the
-window:
+Two complementary numbers come out of one station:
 
-    E[max(0, -(b + N))]   blocked departures when the station runs out of bikes
-  + E[max(0, N - k)]      blocked arrivals when the station runs out of docks
+Risk (probability layer)
+    ``risk_score`` is the expected number of **blocked trips** in the window:
 
-That is a real number in trips per window (not a capped threshold). The
-suggested move is the integer number of bikes ``m`` so that the station starts
-with ``b + m`` bikes and ``k - m`` docks (within the active slots ``b + k``)
-that minimises the same expected blocked trips; moves whose improvement is
-below ``MOVE_TOLERANCE`` are skipped so the suggestion is the smallest useful
-change.
+        E[max(0, -(b + N))]   blocked departures when the station runs out of bikes
+      + E[max(0, N - k)]      blocked arrivals when the station runs out of docks
 
-A station whose active slots are below ``DEGRADED_ACTIVE_RATIO`` of its reported
-capacity is flagged degraded (disabled docks or bikes): a rebalancing move is
-not safe, so the recommendation is to inspect it instead.
+    a real number in trips per window (not a capped threshold), with ``p_empty``,
+    ``p_full`` and both expected shortfalls exposed.
+
+Target (decision layer)
+    The bike count that covers the next window's demand at the 95% Poisson
+    service level on both sides. ``req_bikes = lambda_dep + z*sqrt(lambda_dep)``
+    and ``req_docks = lambda_arr + z*sqrt(lambda_arr)``. When both fit in the
+    active slots ``b + k``, the target is the centre of the feasible range
+    ``(req_bikes + active - req_docks) / 2``; when demand exceeds capacity the
+    slots are split in proportion to the two requirements. With near-zero
+    overnight flows the target becomes half the active slots, so a full or
+    empty station still gets a real, capacity-sized move instead of a fixed ±3.
+
+``suggested_bikes = round(target) - b`` and
+``imbalance_ratio = |suggested_bikes| / active``. Stations whose active slots
+are below ``DEGRADED_ACTIVE_RATIO`` of reported capacity are ``degraded``
+(disabled docks or bikes), so a rebalancing move is not safe and the
+recommendation is ``inspect``.
 """
 
 from __future__ import annotations
@@ -37,11 +47,17 @@ RISK_CRITICAL = 0.5
 RISK_WARNING = 0.05
 """Expected blocked trips at or above which a station is a warning."""
 
+IMBALANCE_CRITICAL = 0.5
+"""Move / active slots at or above which a station is critical."""
+
+IMBALANCE_WARNING = 0.25
+"""Move / active slots at or above which a station is a warning."""
+
 DEGRADED_ACTIVE_RATIO = 0.5
 """Active slots / capacity below which a station is considered degraded."""
 
-MOVE_TOLERANCE = 0.005
-"""Improvement in expected blocked trips below which no move is suggested."""
+SERVICE_Z = 1.645
+"""95% Poisson service level for the target bikes."""
 
 SCORE_FIELDS = (
     "risk_score",
@@ -50,6 +66,8 @@ SCORE_FIELDS = (
     "expected_bikes_shortfall",
     "expected_docks_shortfall",
     "target_bikes",
+    "suggested_bikes",
+    "imbalance_ratio",
 )
 
 
@@ -72,9 +90,6 @@ def score_stations(bikes, docks, capacity, lambda_dep, lambda_arr):
     lambda_arr = np.clip(np.asarray(lambda_arr, dtype=np.float64), 0.0, None)
     size = len(bikes)
     out = {name: np.zeros(size, dtype=np.float64) for name in SCORE_FIELDS}
-    out["target_bikes"] = out["target_bikes"].astype(np.int64)
-    out["p_empty"] = out["p_empty"].astype(np.float64)
-    out["p_full"] = out["p_full"].astype(np.float64)
     if size == 0:
         return out
 
@@ -96,7 +111,6 @@ def score_stations(bikes, docks, capacity, lambda_dep, lambda_arr):
             # Nothing usable: reported by the caller as unavailable.
             out["p_empty"][i] = 1.0
             out["p_full"][i] = 1.0
-            out["target_bikes"][i] = 0
             continue
         distribution = np.clip(np.convolve(pmf_arr[i], pmf_dep[i][::-1]), 0.0, None)
         total = distribution.sum()
@@ -112,41 +126,56 @@ def score_stations(bikes, docks, capacity, lambda_dep, lambda_arr):
         out["p_empty"][i] = cdf[index_empty]
         out["p_full"][i] = 1.0 - cdf[index_full]
 
-        # Risk for every candidate starting-bike count b' in [0, active].
-        candidates = np.arange(active + 1, dtype=np.int64)
-        # Blocked departures: E[max(0, -(b' + N))] = sum_{n < -b'} (-b' - n) p(n)
-        index_dep = np.clip((length - 1) - candidates, 0, width)
-        blocked_dep = (-candidates) * cdf[index_dep] - cdf_n[index_dep]
-        # Blocked arrivals: E[max(0, N - (active - b'))] = sum_{n > u} (n - u) p(n)
-        thresholds = active - candidates
-        index_arr = np.clip(length + thresholds, 0, width)
-        tail_probability = 1.0 - cdf[index_arr]
-        tail_sum = total_n - cdf_n[index_arr]
-        blocked_arr = tail_sum - thresholds * tail_probability
-        risks = blocked_dep + blocked_arr
+        # Expected blocked departures E[max(0, -(b + N))] and blocked arrivals
+        # E[max(0, N - k)] at the current state.
+        blocked_dep = (-b) * cdf[index_empty] - cdf_n[index_empty]
+        tail_probability = 1.0 - cdf[index_full]
+        blocked_arr = (total_n - cdf_n[index_full]) - k * tail_probability
+        out["risk_score"][i] = blocked_dep + blocked_arr
+        out["expected_bikes_shortfall"][i] = blocked_dep
+        out["expected_docks_shortfall"][i] = blocked_arr
 
-        out["risk_score"][i] = risks[b]
-        out["expected_bikes_shortfall"][i] = blocked_dep[b]
-        out["expected_docks_shortfall"][i] = blocked_arr[b]
-        best = risks.min()
-        near_best = np.where(risks <= best + MOVE_TOLERANCE)[0]
-        out["target_bikes"][i] = near_best[np.argmin(np.abs(near_best - b))]
-    out["suggested_bikes"] = out["target_bikes"] - bikes
-    out["suggested_bikes"] = out["suggested_bikes"].astype(np.int64)
+    # Target bikes: centre of the 95% Poisson service range on both sides.
+    active = bikes + docks
+    required_bikes = lambda_dep + SERVICE_Z * np.sqrt(lambda_dep)
+    required_docks = lambda_arr + SERVICE_Z * np.sqrt(lambda_arr)
+    total_required = required_bikes + required_docks
+    feasible = total_required <= active
+    proportional = np.where(
+        total_required > 0,
+        active * required_bikes / np.maximum(total_required, 1e-9),
+        active / 2.0,
+    )
+    target = np.where(
+        active <= 0,
+        0.0,
+        np.where(feasible, (required_bikes + active - required_docks) / 2.0, proportional),
+    )
+    target_rounded = np.floor(target + 0.5)
+    out["target_bikes"] = target_rounded
+    out["suggested_bikes"] = target_rounded - bikes
+    out["imbalance_ratio"] = np.abs(out["suggested_bikes"]) / np.maximum(active, 1)
     out["target_bikes"] = out["target_bikes"].astype(np.int64)
+    out["suggested_bikes"] = out["suggested_bikes"].astype(np.int64)
     return out
 
 
-def classify_stations(bikes, docks, capacity, risk_score, suggested_bikes):
+def classify_stations(bikes, docks, capacity, risk_score, suggested_bikes, imbalance_ratio=None):
     """Recommendation and dashboard state for each station.
 
     Returns two lists of strings. Unavailable and degraded stations get no
-    suggested move; critical is expected blocked trips >= RISK_CRITICAL and
-    warning >= RISK_WARNING.
+    suggested move. Critical is expected blocked trips >= RISK_CRITICAL or a
+    move covering >= IMBALANCE_CRITICAL of the active slots; warning uses
+    RISK_WARNING / IMBALANCE_WARNING.
     """
+    bikes = list(bikes)
+    if imbalance_ratio is None:
+        imbalance_ratio = [0.0] * len(bikes)
     recommendations = []
     states = []
-    for b, k, cap, risk, suggested in zip(bikes, docks, capacity, risk_score, suggested_bikes):
+    for b, k, cap, risk, suggested, imbalance in zip(
+        bikes, docks, capacity, risk_score, suggested_bikes, imbalance_ratio
+    ):
         b = int(b)
         k = int(k)
         cap = int(cap)
@@ -166,9 +195,9 @@ def classify_stations(bikes, docks, capacity, risk_score, suggested_bikes):
             recommendations.append("remove_bikes")
         else:
             recommendations.append("monitor")
-        if risk >= RISK_CRITICAL:
+        if risk >= RISK_CRITICAL or imbalance >= IMBALANCE_CRITICAL:
             states.append("critical")
-        elif risk >= RISK_WARNING:
+        elif risk >= RISK_WARNING or imbalance >= IMBALANCE_WARNING:
             states.append("warning")
         else:
             states.append("normal")

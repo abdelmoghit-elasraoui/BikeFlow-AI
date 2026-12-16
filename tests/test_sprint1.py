@@ -337,7 +337,14 @@ def test_map_and_station_detail_expose_states_and_suggestions(tiny_dataset, tmp_
     assert row["latitude"] == 40.71 and row["name"] == "Alpha"
     assert isinstance(row["suggested_bikes"], int)
     assert row["state"] in {"normal", "warning", "critical", "unavailable", "degraded"}
-    assert {"risk_score", "p_empty", "p_full", "target_bikes"} <= set(row)
+    assert {
+        "risk_score",
+        "p_empty",
+        "p_full",
+        "target_bikes",
+        "imbalance_ratio",
+        "priority_score",
+    } <= set(row)
 
     detail = client.get("/stations/a").json()
     assert detail["station"]["capacity"] == 25
@@ -443,8 +450,11 @@ def test_stochastic_assessment_matches_capacity_and_flow():
     ]
     assessed = assess_stations(states, [0.0, 0.0, 1.0], [1.0, 0.0, 1.0])
     full, broken, balanced = assessed
-    assert full["recommendation"] == "remove_bikes" and full["suggested_bikes"] == -4
+    assert full["recommendation"] == "remove_bikes" and full["suggested_bikes"] == -8
+    assert full["target_bikes"] == 6
     assert full["state"] == "critical" and full["risk_score"] == pytest.approx(1.0, abs=0.05)
+    assert full["imbalance_ratio"] == pytest.approx(8 / 14, abs=0.001)
+    assert full["priority_score"] == pytest.approx(full["risk_score"] + full["imbalance_ratio"])
     assert broken["recommendation"] == "inspect" and broken["state"] == "degraded"
     assert broken["suggested_bikes"] == 0
     assert balanced["recommendation"] == "monitor" and balanced["suggested_bikes"] == 0

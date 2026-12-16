@@ -379,11 +379,32 @@ body {
   text-overflow: ellipsis;
 }
 
+.score-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 42px;
+}
+
 .score {
   font-variant-numeric: tabular-nums;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 14px;
   color: #263238;
+}
+
+.score.move-add {
+  color: #1565c0;
+}
+
+.score.move-remove {
+  color: #b26a00;
+}
+
+.score-unit {
+  font-size: 10px;
+  color: var(--muted);
+  min-height: 12px;
 }
 
 .detail-header {
