@@ -1,0 +1,16 @@
+[Unit]
+Description=BikeFlow GBFS collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=bikeflow
+WorkingDirectory=/srv/bikeflow
+Environment=BIKEFLOW_DATA_DIR=/srv/bikeflow/data
+EnvironmentFile=-/etc/bikeflow.env
+ExecStart=/srv/bikeflow/.venv/bin/bikeflow collect --count 0 --interval 60
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

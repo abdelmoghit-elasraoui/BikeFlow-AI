@@ -3,44 +3,18 @@
 import gzip
 import hashlib
 import json
-import sqlite3
 import time
-from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from .gbfs import discover, epoch, get_json, stations, utc_now, validate_status
+from .store import Store
 
 
-def connect(root):
+def collect_once(root, discovery_url, store=None):
     root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(root / "observations.sqlite")
-    db.execute("PRAGMA journal_mode=WAL")
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS polls (
-            id TEXT PRIMARY KEY, retrieved_at TEXT NOT NULL,
-            source_updated TEXT, status_hash TEXT, repeated_source INTEGER,
-            raw_path TEXT, station_count INTEGER, invalid_count INTEGER,
-            stale_count INTEGER, ttl INTEGER, eligible_count INTEGER
-        );
-        CREATE TABLE IF NOT EXISTS errors (
-            retrieved_at TEXT NOT NULL, message TEXT NOT NULL
-        );
-    """)
-    columns = {row[1] for row in db.execute("PRAGMA table_info(polls)")}
-    if "eligible_count" not in columns:
-        db.execute("ALTER TABLE polls ADD COLUMN eligible_count INTEGER")
-    # Station state lives only in the raw snapshots. Earlier versions duplicated
-    # every station's JSON payload here, producing multi-GB databases.
-    db.execute("DROP TABLE IF EXISTS observations")
-    db.commit()
-    return db
-
-
-def collect_once(root, discovery_url):
-    root = Path(root)
+    store = store or Store.from_data_dir(root)
     directory = get_json(discovery_url)
     feeds = discover(directory)
     information = get_json(feeds["station_information"])
@@ -93,27 +67,23 @@ def collect_once(root, discovery_url):
         active = all(row.get(k) for k in ("is_installed", "is_renting", "is_returning"))
         if active and not issues:
             eligible_count += 1
-    with closing(connect(root)) as db, db:
-        previous = db.execute(
-            "SELECT status_hash FROM polls ORDER BY retrieved_at DESC LIMIT 1"
-        ).fetchone()
-        repeated = bool(previous and previous[0] == fingerprint)
-        db.execute(
-            "INSERT INTO polls VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                poll_id,
-                status["retrieved_at"],
-                str(payload["last_updated"]),
-                fingerprint,
-                int(repeated),
-                str(relpath),
-                len(rows),
-                invalid,
-                stale,
-                ttl,
-                eligible_count,
-            ),
-        )
+    previous = store.previous_status_hash()
+    repeated = bool(previous and previous == fingerprint)
+    store.insert_poll(
+        {
+            "id": poll_id,
+            "retrieved_at": status["retrieved_at"],
+            "source_updated": str(payload["last_updated"]),
+            "status_hash": fingerprint,
+            "repeated_source": int(repeated),
+            "raw_path": str(relpath),
+            "station_count": len(rows),
+            "invalid_count": invalid,
+            "stale_count": stale,
+            "ttl": ttl,
+            "eligible_count": eligible_count,
+        }
+    )
     return {
         "poll_id": poll_id,
         "stations": len(rows),
@@ -127,20 +97,20 @@ def collect_once(root, discovery_url):
 
 
 def collect(root, discovery_url, count=1, interval=60):
+    store = Store.from_data_dir(root)
     failures = 0
     attempt = 0
     while count == 0 or attempt < count:
         started = time.monotonic()
         effective_interval = interval
         try:
-            result = collect_once(root, discovery_url)
+            result = collect_once(root, discovery_url, store=store)
             effective_interval = max(interval, result["ttl"])
             print(json.dumps(result), flush=True)
         except Exception as exc:
             failures += 1
             message = f"{type(exc).__name__}: {exc}"
-            with closing(connect(root)) as db, db:
-                db.execute("INSERT INTO errors VALUES (?,?)", (utc_now(), message))
+            store.insert_error(utc_now(), message)
             print(json.dumps({"error": message, "retrieved_at": utc_now()}), flush=True)
         attempt += 1
         if count == 0 or attempt < count:
@@ -149,24 +119,21 @@ def collect(root, discovery_url, count=1, interval=60):
 
 
 def coverage(root):
-    with closing(connect(root)) as db, db:
-        polls = db.execute(
-            "SELECT retrieved_at,repeated_source,station_count,invalid_count,stale_count "
-            "FROM polls ORDER BY retrieved_at"
-        ).fetchall()
-        errors = db.execute("SELECT retrieved_at,message FROM errors").fetchall()
-    times = [datetime.fromisoformat(p[0]) for p in polls]
+    store = Store.from_data_dir(root)
+    polls = store.polls_for_coverage()
+    errors = store.errors()
+    times = [datetime.fromisoformat(p["retrieved_at"]) for p in polls]
     gaps = [(b - a).total_seconds() for a, b in zip(times, times[1:])]
     return {
         "polls": len(polls),
-        "first_retrieval": polls[0][0] if polls else None,
-        "last_retrieval": polls[-1][0] if polls else None,
-        "repeated_source_polls": sum(p[1] for p in polls),
+        "first_retrieval": polls[0]["retrieved_at"] if polls else None,
+        "last_retrieval": polls[-1]["retrieved_at"] if polls else None,
+        "repeated_source_polls": sum(p["repeated_source"] for p in polls),
         "max_gap_seconds": max(gaps, default=None),
         "gaps_over_10_minutes": sum(g > 600 for g in gaps),
-        "invalid_observations": sum(p[3] for p in polls),
-        "stale_observations": sum(p[4] for p in polls),
-        "errors": errors,
+        "invalid_observations": sum(p["invalid_count"] for p in polls),
+        "stale_observations": sum(p["stale_count"] for p in polls),
+        "errors": [[row["retrieved_at"], row["message"]] for row in errors],
     }
 
 

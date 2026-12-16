@@ -1,0 +1,12 @@
+[Unit]
+Description=BikeFlow prediction retention (raw snapshots are never pruned)
+Documentation=file:/srv/bikeflow/docs/PROJECT_GUIDE.md
+
+[Service]
+Type=oneshot
+User=bikeflow
+Group=bikeflow
+WorkingDirectory=/srv/bikeflow
+Environment=BIKEFLOW_DATA_DIR=/srv/bikeflow/data
+EnvironmentFile=-/etc/bikeflow.env
+ExecStart=/srv/bikeflow/.venv/bin/bikeflow prune-predictions

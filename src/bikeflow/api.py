@@ -10,10 +10,8 @@ and sharing one connection across FastAPI's worker threads caused read hangs.
 
 import gzip
 import json
-import sqlite3
 import threading
 import time
-from contextlib import closing
 from pathlib import Path
 
 import lightgbm as lgb
@@ -25,6 +23,7 @@ from .features import build as build_feature_groups
 from .gbfs import utc_now
 from .live import CORRECTION_FEATURES, serving_features
 from .model import feature_columns
+from .store import Store
 from .weather import load_live
 
 _state_lock = threading.Lock()
@@ -32,49 +31,22 @@ LOW_WATER = 3.0
 SNAPSHOT_CACHE_SECONDS = 30
 
 
-def connect(path):
-    db = sqlite3.connect(path, check_same_thread=False)
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS predictions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            issued_at TEXT NOT NULL,
-            target_window_utc TEXT NOT NULL,
-            horizon_min INTEGER NOT NULL,
-            station_id TEXT NOT NULL,
-            model_version TEXT NOT NULL,
-            snapshot_poll_id TEXT,
-            departures REAL NOT NULL,
-            arrivals REAL NOT NULL,
-            warning_score REAL,
-            recommendation TEXT
-        );
-    """)
-    return db
-
-
-def _read_latest(db_path):
-    db_path = Path(db_path)
-    with closing(sqlite3.connect(db_path, timeout=10)) as db:
-        row = db.execute(
-            "SELECT id, retrieved_at, raw_path FROM polls ORDER BY retrieved_at DESC LIMIT 1"
-        ).fetchone()
-    if not row:
-        return None, None
-    poll_id, retrieved, raw_path = row
+def _raw_path(data_dir, raw_path):
+    """Raw snapshots are gzip files: relative to the data dir or absolute."""
     path = Path(str(raw_path).replace("\\", "/"))
-    if not path.is_absolute():
-        path = db_path.parent / path
+    return path if path.is_absolute() else Path(data_dir) / path
+
+
+def _read_poll(data_dir, poll):
+    """Station state from one raw poll, with capacity, coordinates and name."""
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as stream:
+        with gzip.open(_raw_path(data_dir, poll["raw_path"]), "rt", encoding="utf-8") as stream:
             bundle = json.load(stream)
-    except FileNotFoundError:
+    except (FileNotFoundError, OSError, EOFError, ValueError):
         return None, None
     rows = bundle["station_status"]["payload"]["data"]["stations"]
-    # Capacity comes from station_information in the same poll. Attaching it
-    # here keeps one snapshot read for serving, freshness and the live-state
-    # features that feed the correction model.
-    capacity = {
-        row["station_id"]: int(row.get("capacity") or 0)
+    information = {
+        row["station_id"]: row
         for row in bundle.get("station_information", {})
         .get("payload", {})
         .get("data", {})
@@ -82,18 +54,29 @@ def _read_latest(db_path):
     }
     states = {row["station_id"]: row for row in rows}
     for station_id, state in states.items():
-        state["capacity"] = capacity.get(station_id, 0)
-    return {"poll_id": poll_id, "retrieved_at": retrieved}, states
+        info = information.get(station_id, {})
+        state["capacity"] = int(info.get("capacity") or 0)
+        state["latitude"] = info.get("lat")
+        state["longitude"] = info.get("lon")
+        state["name"] = info.get("name")
+    return {"poll_id": poll["id"], "retrieved_at": poll["retrieved_at"]}, states
 
 
-def latest_snapshot(db_path, cache=None):
+def _read_latest(store, data_dir):
+    poll = store.latest_poll()
+    if not poll:
+        return None, None
+    return _read_poll(data_dir, poll)
+
+
+def latest_snapshot(store, data_dir, cache=None):
     """Read the newest snapshot, cached for a short window to skip re-parsing."""
     if cache is None:
-        return _read_latest(db_path)
+        return _read_latest(store, data_dir)
     with _state_lock:
         if cache.get("snapshot") and time.time() - cache.get("at", 0) < SNAPSHOT_CACHE_SECONDS:
             return cache["snapshot"], cache["stations"]
-    snapshot, stations = _read_latest(db_path)
+    snapshot, stations = _read_latest(store, data_dir)
     if snapshot:
         with _state_lock:
             cache.update(snapshot=snapshot, stations=stations, at=time.time())
@@ -111,9 +94,12 @@ def load_models(models_dir):
     return models
 
 
-def create_app(models_dir, data_dir):
+def create_app(models_dir, data_dir, store_url=None):
     models_dir = Path(models_dir)
     data_dir = Path(data_dir)
+    store = Store.from_data_dir(data_dir, store_url)
+    # Retention runs at startup; the daily timer is the production schedule.
+    store.prune_predictions()
     app = FastAPI(title="BikeFlow AI", version="0.1.0")
     models = load_models(models_dir)
     metadata = json.loads((models_dir / "metadata.json").read_text())
@@ -162,9 +148,6 @@ def create_app(models_dir, data_dir):
                 path = models_dir / entry["model_file"]
                 if path.exists():
                     live_models[(horizon, flow)] = lgb.Booster(model_file=str(path))
-    db_path = data_dir / "observations.sqlite"
-    with closing(connect(db_path)):
-        pass  # create the predictions table if absent
     cache = {}
 
     def score_batch(station_ids, horizon, snapshot, stations):
@@ -277,18 +260,12 @@ def create_app(models_dir, data_dir):
                     "recommendation": recommendation,
                 }
             )
-        with _state_lock, closing(sqlite3.connect(db_path, timeout=10)) as db:
-            db.executemany(
-                "INSERT INTO predictions (issued_at,target_window_utc,horizon_min,station_id,"
-                "model_version,snapshot_poll_id,departures,arrivals,warning_score,recommendation) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                rows,
-            )
-            db.commit()
+        with _state_lock:
+            store.record_predictions(rows)
         return results
 
     def issue_forecast(station_id, horizon):
-        snapshot, stations = latest_snapshot(db_path, cache)
+        snapshot, stations = latest_snapshot(store, data_dir, cache)
         if snapshot is None:
             raise HTTPException(503, "No collected snapshots available")
         if station_id not in stations:
@@ -297,7 +274,7 @@ def create_app(models_dir, data_dir):
 
     @app.get("/health")
     def health():
-        snapshot, _ = latest_snapshot(db_path, cache)
+        snapshot, _ = latest_snapshot(store, data_dir, cache)
         return {
             "status": "ok" if snapshot else "degraded",
             "model_version": metadata["version"],
@@ -307,7 +284,7 @@ def create_app(models_dir, data_dir):
 
     @app.get("/freshness")
     def freshness():
-        snapshot, stations = latest_snapshot(db_path, cache)
+        snapshot, stations = latest_snapshot(store, data_dir, cache)
         if snapshot is None:
             raise HTTPException(503, "No snapshots")
         age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(snapshot["retrieved_at"])).total_seconds()
@@ -315,7 +292,7 @@ def create_app(models_dir, data_dir):
 
     @app.get("/stations")
     def stations(eligible_only: bool = True):
-        snapshot, rows = latest_snapshot(db_path, cache)
+        snapshot, rows = latest_snapshot(store, data_dir, cache)
         if snapshot is None:
             raise HTTPException(503, "No snapshots")
         result = []
@@ -344,7 +321,7 @@ def create_app(models_dir, data_dir):
     @app.get("/queue")
     def queue(horizon: int = Query(30, ge=30, le=60), limit: int = Query(20, ge=1, le=100)):
         horizon = 30 if horizon < 45 else 60
-        snapshot, rows = latest_snapshot(db_path, cache)
+        snapshot, rows = latest_snapshot(store, data_dir, cache)
         if snapshot is None:
             raise HTTPException(503, "No snapshots")
         candidates = [
@@ -361,25 +338,7 @@ def create_app(models_dir, data_dir):
 
     @app.get("/predictions")
     def predictions(limit: int = Query(20, ge=1, le=200)):
-        with closing(sqlite3.connect(db_path, timeout=10)) as db:
-            rows = db.execute(
-                "SELECT issued_at,target_window_utc,horizon_min,station_id,model_version,"
-                "snapshot_poll_id,departures,arrivals,warning_score,recommendation "
-                "FROM predictions ORDER BY id DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        columns = [
-            "issued_at",
-            "target_window_utc",
-            "horizon_min",
-            "station_id",
-            "model_version",
-            "snapshot_poll_id",
-            "departures",
-            "arrivals",
-            "warning_score",
-            "recommendation",
-        ]
-        return {"count": len(rows), "predictions": [dict(zip(columns, r)) for r in rows]}
+        rows = store.recent_predictions(limit)
+        return {"count": len(rows), "predictions": rows}
 
     return app

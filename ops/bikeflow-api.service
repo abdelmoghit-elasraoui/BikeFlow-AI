@@ -1,0 +1,15 @@
+[Unit]
+Description=BikeFlow FastAPI
+After=network-online.target bikeflow-collector.service
+
+[Service]
+User=bikeflow
+WorkingDirectory=/srv/bikeflow
+Environment=BIKEFLOW_DATA_DIR=/srv/bikeflow/data
+EnvironmentFile=-/etc/bikeflow.env
+ExecStart=/srv/bikeflow/.venv/bin/bikeflow serve --version v5 --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
