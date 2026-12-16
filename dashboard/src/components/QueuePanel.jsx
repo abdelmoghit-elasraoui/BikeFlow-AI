@@ -17,7 +17,7 @@ export default function QueuePanel({ stations, selectedId, onSelect, horizon }) 
           (row) =>
             row.risk_score !== null &&
             row.risk_score !== undefined &&
-            (row.risk_score > 0 ||
+            (row.risk_score >= 0.01 ||
               ['add_bikes', 'remove_bikes', 'inspect'].includes(row.recommendation)),
         )
         .sort(
@@ -68,11 +68,10 @@ export default function QueuePanel({ stations, selectedId, onSelect, horizon }) 
                     {row.name || row.station_id.slice(0, 12)}
                   </span>
                   <span className="queue-meta">
-                    {recommendation ? RECOMMENDATION_LABELS[recommendation] : '—'} ·{' '}
-                    {formatQuantity(row)} · {row.current_bikes ?? '—'} bikes, {row.current_docks ?? '—'} docks
+                    {RECOMMENDATION_LABELS[recommendation] || recommendation || '—'} ·{' '}
                     {['add_bikes', 'remove_bikes'].includes(recommendation)
-                      ? ` → target ${row.target_bikes} bikes`
-                      : ''}
+                      ? `${formatQuantity(row)} · target ${row.target_bikes} bikes`
+                      : `${row.current_bikes ?? '—'} bikes, ${row.current_docks ?? '—'} docks`}
                   </span>
                 </span>
                 <span className="score" title="Risk: expected blocked departures + arrivals in the window">
