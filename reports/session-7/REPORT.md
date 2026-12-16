@@ -135,6 +135,41 @@ cd dashboard && npm install && npm run dev   # proxies /map, /stations, /replay 
 cd dashboard && npm run build                # production bundle in dashboard/dist
 ```
 
+## 3b. Scoring v2 — stochastic, capacity-aware risk (review follow-up)
+
+The first dashboard queue exposed a flaw in the original rule: `LOW_WATER = 3`
+capped every score at 3.0 (237 stations tied at exactly 3.00 on a live check)
+and suggested ±3 to hundreds of stations regardless of capacity — including a
+2-bike, 0-dock, capacity-22 station told to remove 3 bikes.
+
+Replaced by `src/bikeflow/scoring.py`:
+
+- Forecast departures and arrivals are independent Poisson counts; the net
+  change is Skellam, computed exactly by convolving the two pmfs.
+- `risk_score` = expected blocked departures `E[max(0, -(bikes + N))]` +
+  expected blocked arrivals `E[max(0, N - docks)]` — a continuous number of
+  trips per window, uncapped. `p_empty`, `p_full` and both expected shortfalls
+  are returned.
+- `suggested_bikes` is the integer move in `[0, bikes + docks]` that minimises
+  the same expected blocked trips (moves improving under 0.005 trips skipped).
+  Examples: 14 bikes / 0 docks / 1.0 expected arrival → −4 (target 10); 72
+  bikes / 0 docks / 0.07 expected arrivals → −1; 3 bikes / 24 docks / 1.0
+  expected departure → +1.
+- Stations with active slots below half their reported capacity are `degraded`
+  and recommended `inspect`; 0 bikes + 0 docks is `unavailable`.
+- States: critical at expected blocked trips ≥ 0.5, warning ≥ 0.05, normal
+  otherwise. The queue is sorted by risk and hides zero-risk monitors.
+
+API: `/map`, `/queue`, `/stations/{id}`, `/forecasts` and `/replay` (which
+re-scores recorded flows against the recorded snapshot) return the new fields;
+`/predictions` labels the stored column `risk_score`. Dashboard: risk column,
+target bikes, P(empty)/P(full), degraded state, viewport-height map.
+
+Live check at 09:14 UTC (04:14 NYC): 1 critical, 2 warning, 8 degraded, 2,448
+normal; 5 justified moves (three remove, two add) instead of 550 tied at 3.00.
+Tests: 61 passed (9 new scoring tests, including a brute-force match of the
+distribution and the night-time examples).
+
 ## 4. Second baseline decision
 
 The "Poisson/regression second baseline" card was conditional from Sprint 1

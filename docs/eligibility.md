@@ -50,7 +50,9 @@ archived metadata history exists.
 - The latest snapshot is served with its age; requests older than 10 minutes
   are marked `snapshot_stale = true` rather than silently used.
 
-Recommendations respect physical possibility: `add_bikes` only when usable
-docks exist, `remove_bikes` only when bikes exist, otherwise `monitor`.
-The `warning_score` is a transparent priority score, not a calibrated
-probability.
+Recommendations respect physical possibility: a station with 0 bikes and 0
+docks is `unavailable`; a station whose active slots are below half its
+reported capacity is `degraded` and recommended `inspect` rather than moved.
+Otherwise the suggestion is the bike move that minimises expected blocked
+trips in the window under a Poisson flow model; `risk_score` is that expected
+number of blocked trips (departures plus arrivals), not a capped threshold.

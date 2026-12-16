@@ -523,33 +523,47 @@ FastAPI runs on the VPS and exposes:
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /health` | Status, model version, dataset hash |
+| `GET /health` | Status, model version, dataset hash, `model_fallback`, `storage` |
 | `GET /freshness` | Snapshot age and stale flag |
-| `GET /stations` | Latest eligible stations with bikes/docks/disabled |
-| `GET /forecasts/{station_id}?horizon=30\|60` | Forecast, expected state, warning score, recommendation, snapshot provenance |
-| `GET /queue?horizon=&limit=` | Stations ranked by warning score |
-| `GET /predictions` | Persisted prediction log |
+| `GET /stations` | Latest eligible stations with bikes/docks/disabled, name, coordinates, capacity |
+| `GET /stations/{id}` | Current state plus both 30- and 60-minute forecasts |
+| `GET /stations/{id}/history?minutes=&poll_id=` | Archived availability for the sparkline |
+| `GET /forecasts/{station_id}?horizon=30\|60` | Forecast, expected state, risk, probabilities, recommendation, snapshot provenance |
+| `GET /map?horizon=` | Every eligible station with forecast, state, coordinates and suggestion |
+| `GET /queue?horizon=&limit=` | Stations ranked by risk (expected blocked trips) |
+| `GET /replay`, `GET /replay/{poll_id}?horizon=` | Recorded moments and recorded snapshot + re-scored predictions |
+| `GET /predictions` | Persisted prediction log (risk labelled `risk_score`) |
+| `GET /dashboard/` | The built React dashboard |
 
 Serving logic:
 
-1. Read the newest collector snapshot from SQLite (cached 30 s to avoid
-   re-parsing 2,519 payloads per request).
+1. Read the newest collector snapshot through `store` (PostgreSQL when
+   `BIKEFLOW_DATABASE_URL` is set, otherwise SQLite), cached 30 s to avoid
+   re-parsing 2,520 payloads per request.
 2. Encode the station using the mapping stored in `metadata.json`. Live GBFS ids
    are UUIDs or legacy numeric ids; trip data uses short ids. The bridge was a
    real bug found by testing — before it, every station fell into the "unknown"
    bucket and received the same prediction.
-3. Predict departures and arrivals for the next window.
-4. Combine with current state:
-   `expected_bikes = bikes + arrivals − departures`.
-5. Score: shortage (fewer than 3 bikes expected) plus overflow (fewer than 3
-   docks expected), with a small activity tie-breaker.
-6. Recommend `add_bikes`, `remove_bikes`, `monitor`, or `unavailable`.
-   Recommendations respect physics: you cannot add bikes to a station with no
-   usable docks, and stations with 0 bikes and 0 docks (typically all assets
-   disabled) are excluded from the queue as not actionable.
+3. Build the feature groups from metadata (calendar, weather forecast, holidays,
+   station context), predict departures and arrivals for the next window with
+   the offset table, shrinkage weight and booster; a missing booster falls back
+   to the offset table and sets `model_fallback`.
+4. Score with `scoring.py`: forecast flows are independent Poisson counts and
+   the net change is Skellam (exact convolution). Risk is the expected blocked
+   departures `E[max(0, -(bikes + N))]` plus expected blocked arrivals
+   `E[max(0, N - docks)]` — a real number in trips per window, not a capped
+   threshold. `p_empty`, `p_full` and both expected shortfalls are returned.
+5. Suggest the integer move `m` in `[0, bikes + docks]` that minimises the same
+   expected blocked trips (moves improving under 0.005 trips are skipped), so a
+   72-bike station with 0 docks and 0.07 expected arrivals moves 1 bike rather
+   than a fixed 3. Stations with active slots below half their capacity are
+   `inspect` (state `degraded`); 0 bikes and 0 docks is `unavailable`.
+6. States: critical at expected blocked trips ≥ 0.5, warning ≥ 0.05, normal
+   otherwise; degraded and unavailable take precedence.
 7. Persist the prediction before the target window with issue time, target
-   window, horizon, station, model version, snapshot poll id, flows, score, and
-   recommendation.
+   window, horizon, station, model version, snapshot poll id, flows, risk and
+   recommendation. `/map` and `/queue` log once per target window; snapshot
+   dedup updates repeated calls; rows older than 30 days are pruned.
 
 Stale data is surfaced, not hidden: `/freshness` reports the age, and every
 forecast carries `snapshot_stale`.
@@ -616,6 +630,7 @@ src/bikeflow/
   weather.py     Open-Meteo historical/live forecast cache and hourly join
   model.py       training, offsets, calibration, comparison, artifacts
   live.py        live-state features, correction trainer, promotion gate
+  scoring.py     Poisson/Skellam risk, optimal move, state classification
   store.py       storage abstraction: SQLite and PostgreSQL, dedup, retention
   api.py         FastAPI app, scoring, queue, replay, prediction log, dashboard
   cli.py         command line entry points
@@ -776,8 +791,8 @@ the proposal states.
 - **Baseline** — the historical average by station, weekday, and slot.
 - **MAE** — mean absolute error, in trips per station per window.
 - **Pooled model** — one model for all stations, with station id as a feature.
-- **Warning score** — a transparent priority number combining expected
-  shortage, expected overflow, and activity. Not a probability.
+- **Risk score** — expected blocked departures plus blocked arrivals in the
+  forecast window under a Poisson/Skellam flow model, in trips per window.
 - **Artifact** — a trained model file plus its metadata, versioned so a
   prediction can always be traced to the exact model and dataset.
 
@@ -948,7 +963,7 @@ resolved. Commit hashes refer to the `main` branch.
 - Four pooled LightGBM models with chronological evaluation and artifact export.
 - FastAPI endpoints: `/health`, `/freshness`, `/stations`,
   `/forecasts/{id}?horizon=30|60`, `/queue`, `/predictions`.
-- Warning score and physically valid recommendations.
+- Stochastic station risk (expected blocked trips, probabilities, capacity-aware move) and physically valid recommendations.
 - Prediction log written before the target interval.
 - 24/7 collection on a Linux host with systemd restart, key-only SSH, and an SSH
   tunnel for API access.

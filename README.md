@@ -257,8 +257,12 @@ cd dashboard && npm run build                 # production bundle in dashboard/d
 uv run bikeflow serve --version v5 --port 8000  # serves the built bundle at /dashboard/
 ```
 
-The dashboard shows the station map coloured normal / warning / critical /
-unavailable, the ranked queue with recommendation and suggested quantity,
+Risk scoring is stochastic and capacity-aware: forecast departures and arrivals
+are Poisson counts, the net change is Skellam, `risk_score` is the expected
+number of blocked departures plus blocked arrivals in the window, and
+`suggested_bikes` is the move that minimises it (a station with active slots
+below half its capacity is `degraded` / `inspect`). The dashboard shows the
+station map coloured normal / warning / critical / degraded / unavailable, the ranked queue with recommendation and suggested quantity,
 station detail with both horizons (departures, arrivals, expected state, model
 version, issued and target timestamps, assumptions), 60-minute availability
 sparkline, loading / stale / unavailable / fallback-model states, and a recorded

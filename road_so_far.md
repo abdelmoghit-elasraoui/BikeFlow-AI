@@ -39,7 +39,7 @@ BikeFlow AI forecasts short-horizon bike availability per Citi Bike NYC station:
   to estimate post-window bikes and docks, a transparent warning/priority
   score, and a recommendation (`add_bikes`, `remove_bikes`, `monitor`,
   `unavailable`).
-- **Ranked queue** — `/queue` orders stations by warning score for rebalancing.
+- **Ranked queue** — `/queue` orders stations by risk (expected blocked trips in the window); each row carries a capacity-aware suggested move.
 - **Live collector** — archives the Citi Bike GBFS `station_information` and
   `station_status` feeds every 60 seconds, raw and unmodified.
 - **Local-only AI** — no paid or black-box APIs for the core logic; every model
@@ -357,8 +357,9 @@ median does not depend on trees).
 - The model is better on 58.6% of `v2` windows; its edge is largest on weekends
   and quiet stations and weakest at the morning peak and the busiest stations at
   30 minutes.
-- `warning_score` is a transparent priority heuristic, **not a calibrated
-  probability**.
+- `risk_score` is an expected number of blocked trips in the window under a
+  Poisson flow model (Skellam net change), not yet validated against outcomes;
+  that is the Sprint 3 warning-quality evaluation.
 - No lag features: only five weeks of snapshots exist, so a lag would be a
   train-only artifact serving could not reproduce. Revisit at ~6 months.
 - Capacity and station lifecycle are approximated (first/last observed trip day).
@@ -421,9 +422,9 @@ the reason written in the file. Re-gate when November labels arrive.
 | `GET /stations` | latest eligible stations with bikes/docks/disabled counts, name, coordinates, capacity |
 | `GET /stations/{id}` | current state plus both 30- and 60-minute forecasts |
 | `GET /stations/{id}/history?minutes=&poll_id=` | archived availability for the sparkline (default last 60 minutes) |
-| `GET /forecasts/{station_id}?horizon=30\|60` | flows, current/expected state, warning score, recommendation, suggested quantity, snapshot provenance |
+| `GET /forecasts/{station_id}?horizon=30\|60` | flows, current/expected state, risk score, probabilities, recommendation, suggested quantity, snapshot provenance |
 | `GET /map?horizon=` | every eligible station with forecast, state, coordinates and suggestion |
-| `GET /queue?horizon=&limit=` | stations ranked by warning score |
+| `GET /queue?horizon=&limit=` | stations ranked by risk (expected blocked trips) |
 | `GET /replay`, `GET /replay/{poll_id}?horizon=` | recorded moments and recorded snapshot + predictions in the `/map` shape |
 | `GET /predictions?limit=` | the persisted prediction log |
 | `GET /dashboard/` | the built React dashboard (when `dashboard/dist` exists) |
@@ -439,13 +440,26 @@ Serving logic:
   off).
 - **Clamping and state** — negative flows clamped to zero; expected bikes =
   bikes + arrivals − departures; expected docks = docks + departures − arrivals.
-- **Recommendation** — `add_bikes` when a shortage is expected, `remove_bikes`
-  for overflow, `unavailable` for stations with 0 bikes and 0 docks (excluded
-  from the queue), `monitor` otherwise. `warning_score` = shortage + overflow +
-  0.1 × (departures + arrivals), a priority heuristic, not a probability.
+- **Stochastic risk** (`scoring.py`) — forecast departures and arrivals are
+  independent Poisson counts; the net change is Skellam, computed exactly by
+  convolving the two pmfs. `risk_score` = expected blocked departures
+  `E[max(0, -(bikes + N))]` + expected blocked arrivals `E[max(0, N - docks)]`,
+  in trips per window and uncapped. `p_empty`, `p_full` and both expected
+  shortfalls are returned. States use expected blocked trips: critical ≥ 0.5,
+  warning ≥ 0.05.
+- **Suggestion** — the integer bike count `m` in `[0, bikes + docks]` that
+  minimises the same expected blocked trips (moves improving less than 0.005
+  trips are skipped). That is capacity-aware: a 72-bike station with 0 docks
+  and 0.07 expected arrivals moves 1 bike, not a fixed 3. `target_bikes` is
+  shown alongside the suggestion. Stations whose active slots are below half
+  their reported capacity are `inspect` (state `degraded`) and get no move;
+  stations with 0 bikes and 0 docks are `unavailable`.
+- **Recommendation** — `add_bikes` when the optimal move is positive,
+  `remove_bikes` when negative, `monitor` when zero, `inspect` or `unavailable`
+  as above.
 - **Prediction log** — every forecast and queue row is written to `predictions`
   before its target window with issue time, target window, horizon, station,
-  model version, snapshot poll id, flows, warning score, recommendation.
+  model version, snapshot poll id, flows, risk score, recommendation.
   Snapshot-level dedup updates a repeated call for the same snapshot; `/map`
   and `/queue` log once per target window and horizon, so a 60-second dashboard
   poll cannot grow the table without bound. Rows older than 30 days are
@@ -468,15 +482,16 @@ Serving logic:
   `http://localhost:8000/dashboard/` (`/` redirects there). The API binds to
   `127.0.0.1` on the VPS and is not publicly exposed.
 - **Live view** — Leaflet map of every eligible station coloured normal (green),
-  warning (amber), critical (red, add/remove with warning ≥ 1.5) or unavailable
+  warning (amber), critical (red), degraded (brown, inspect) or unavailable
   (grey); OSM tiles; click a station on the map or in the ranked queue. The
-  queue shows recommendation and suggested quantity (`+3 bikes`, `−2 bikes`).
+  queue shows recommendation, suggested quantity and target (`−4 bikes → target
+  10 bikes`) and risk = expected blocked trips; it hides zero-risk monitors.
   The detail panel shows current bikes/docks/capacity, both 30/60-minute
-  forecasts (departures, arrivals, expected state, warning score, suggestion),
-  model version and issued/target timestamps, assumptions, and a 60-minute
-  availability sparkline read from the raw snapshots. Trip-derived per-station
-  arrival/departure history is explicitly noted as unavailable in this
-  deployment.
+  forecasts (departures, arrivals, expected state, risk, target, P(empty),
+  P(full), suggestion), model version and issued/target timestamps, assumptions,
+  and a 60-minute availability sparkline read from the raw snapshots.
+  Trip-derived per-station arrival/departure history is explicitly noted as
+  unavailable in this deployment.
 - **Replay view** — the Live/Replay toggle lists recorded moments (polls with a
   prediction log; prefers moments that cover the selected horizon). The banner
   states snapshot time, prediction issue time, target window and model, and
@@ -507,6 +522,7 @@ Serving logic:
 | `src/bikeflow/model.py` | training, offsets (mean/median), shrinkage, per-key helper, evaluation, artifacts |
 | `src/bikeflow/live.py` | live-state features, correction trainer, promotion gate, serving features |
 | `src/bikeflow/api.py` | FastAPI app, queue, map, detail, history, replay, prediction logging, dashboard static mount |
+| `src/bikeflow/scoring.py` | Poisson/Skellam expected blocked trips, probabilities, optimal move, state classification |
 | `src/bikeflow/store.py` | storage abstraction: SQLite and PostgreSQL, schema, dedup, retention, migration |
 | `src/bikeflow/cli.py` | `collect`, `coverage`, `audit-trips`, `session2`, `train`, `train-live`, `live-features`, `weather-fetch`, `weather-collect`, `migrate-store`, `prune-predictions`, `serve` |
 | `src/bikeflow/progress.py` | timestamped progress logging shared by every stage |
@@ -644,6 +660,14 @@ Peak RSS: 2.9 GB (`v2`, 6 features), 3.8 GB (`v3`, 16 features), 4.8 GB (`v4`,
   (target window, horizon, model); later calls in the same window serve without
   logging. Without this, the 60-second dashboard poll would log ~2,460 rows per
   minute (~3.5M/day).
+- **No fixed low-water threshold.** The old `LOW_WATER = 3` rule capped every
+  score at 3.0 and suggested ±3 for hundreds of stations, including a 2-bike,
+  0-dock, capacity-22 station told to remove 3 bikes. Replaced by the stochastic
+  model above: continuous risk in expected blocked trips, capacity-aware move
+  search, and a degraded/inspect state for stations with disabled capacity.
+- **Bike counts are Poisson means.** Model predictions are medians from the L1
+  objective, treated as Poisson rates; the risk is a modelled expectation, and
+  Sprint 3's warning-quality evaluation is what will test it against outcomes.
 
 ---
 
@@ -673,10 +697,11 @@ instructive ones:
 
 ## 11. Tests and verification
 
-- **52 tests** across data foundation, session 2 targets, feature groups,
+- **61 tests** across data foundation, session 2 targets, feature groups,
   weather, the live correction, model training, storage (SQLite and PostgreSQL),
-  the API contract and the dashboard APIs (map, detail, history, replay,
-  fallback, static mount).
+  stochastic scoring (brute-force distribution check, examples, states), the API
+  contract and the dashboard APIs (map, detail, history, replay, fallback,
+  static mount).
 - Coverage highlights: calendar-only features and train-only station encoding;
   the weather join by containing hour, missing hours, cache hits, month
   boundaries and the live archive; holiday flags (Thanksgiving, observed 4 July);
