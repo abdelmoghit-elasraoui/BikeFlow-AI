@@ -197,7 +197,7 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         raw_cache[poll["id"]] = (time.time(), states)
         return states
 
-    def score_batch(station_ids, horizon, snapshot, stations):
+    def score_batch(station_ids, horizon, snapshot, stations, log=True):
         """Batch-predict and persist. Returns one dict per station id."""
         now = pd.Timestamp.now(tz="UTC")
         # Next full window boundary: 11:02 -> 11:30 for 30 min, 12:00 for 60 min.
@@ -323,8 +323,9 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                     "capacity": state.get("capacity"),
                 }
             )
-        with _state_lock:
-            store.record_predictions(rows)
+        if log:
+            with _state_lock:
+                store.record_predictions(rows)
         return results
 
     def issue_forecast(station_id, horizon):
@@ -415,7 +416,9 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         candidates = eligible_ids(rows)
         if not candidates:
             raise HTTPException(503, "No eligible stations in latest snapshot")
-        scored = score_batch(candidates, horizon, snapshot, rows)
+        target = pd.Timestamp.now(tz="UTC").ceil(f"{horizon}min").isoformat()
+        log = not store.window_logged(target, horizon, metadata["version"])
+        scored = score_batch(candidates, horizon, snapshot, rows, log=log)
         scored.sort(key=lambda item: item["warning_score"], reverse=True)
         return {
             "snapshot": snapshot,
@@ -435,7 +438,9 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         candidates = eligible_ids(rows)
         if not candidates:
             raise HTTPException(503, "No eligible stations in latest snapshot")
-        scored = score_batch(candidates, horizon, snapshot, rows)
+        target = pd.Timestamp.now(tz="UTC").ceil(f"{horizon}min").isoformat()
+        log = not store.window_logged(target, horizon, metadata["version"])
+        scored = score_batch(candidates, horizon, snapshot, rows, log=log)
         return {
             "snapshot": snapshot,
             "model_version": metadata["version"],

@@ -407,3 +407,19 @@ def test_dashboard_static_files_are_served_when_built(tiny_dataset, tmp_path):
     redirect = client.get("/", follow_redirects=False)
     assert redirect.status_code in (302, 307)
     assert redirect.headers["location"] == "/dashboard/"
+
+
+def test_map_logs_once_per_target_window(tiny_dataset, tmp_path):
+    from bikeflow.store import Store
+
+    client, data_dir, _ = _dashboard_app(tiny_dataset, tmp_path)
+    store = Store.from_data_dir(data_dir)
+    assert client.get("/map?horizon=30").status_code == 200
+    first = store.count_predictions()
+    assert first >= 1
+    # The dashboard polls the map every minute; within the same target window
+    # the predictions are served, not logged again.
+    assert client.get("/map?horizon=30").status_code == 200
+    assert store.count_predictions() == first
+    assert client.get("/map?horizon=60").status_code == 200
+    assert store.count_predictions() == first + 1

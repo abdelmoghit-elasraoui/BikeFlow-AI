@@ -87,6 +87,8 @@ SQLITE_SCHEMA = (
     PREDICTIONS_TABLE.format(identity="INTEGER PRIMARY KEY AUTOINCREMENT"),
     "CREATE INDEX IF NOT EXISTS predictions_issued_at ON predictions(issued_at)",
     "CREATE INDEX IF NOT EXISTS predictions_snapshot ON predictions(snapshot_poll_id)",
+    "CREATE INDEX IF NOT EXISTS predictions_window "
+    "ON predictions(target_window_utc, horizon_min, model_version)",
 )
 POSTGRES_SCHEMA = (
     POLLS_SCHEMA,
@@ -94,6 +96,8 @@ POSTGRES_SCHEMA = (
     PREDICTIONS_TABLE.format(identity="SERIAL PRIMARY KEY"),
     "CREATE INDEX IF NOT EXISTS predictions_issued_at ON predictions(issued_at)",
     "CREATE INDEX IF NOT EXISTS predictions_snapshot ON predictions(snapshot_poll_id)",
+    "CREATE INDEX IF NOT EXISTS predictions_window "
+    "ON predictions(target_window_utc, horizon_min, model_version)",
 )
 PREDICTION_UNIQUE = (
     "CREATE UNIQUE INDEX IF NOT EXISTS predictions_unique ON predictions "
@@ -313,6 +317,21 @@ class Store:
     def record_predictions(self, rows):
         """Upsert prediction rows; a repeated snapshot+window+station is one row."""
         return self._executemany(UPSERT_PREDICTION, rows)
+
+    def window_logged(self, target_window_utc, horizon, model_version):
+        """True when predictions for this target window already exist.
+
+        The dashboard's map endpoint is polled every minute while the target
+        window only changes every 30 or 60 minutes. Without this guard a new
+        snapshot every minute would log 2,460 rows each time; the first call in
+        a window records the prediction, later calls only serve it.
+        """
+        rows = self._rows(
+            "SELECT 1 AS present FROM predictions "
+            "WHERE target_window_utc = ? AND horizon_min = ? AND model_version = ? LIMIT 1",
+            (target_window_utc, int(horizon), model_version),
+        )
+        return bool(rows)
 
     def recent_predictions(self, limit=20):
         return self._rows(
