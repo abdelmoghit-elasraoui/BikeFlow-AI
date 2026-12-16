@@ -1,0 +1,741 @@
+# BikeFlow AI — the road so far
+
+_State as of 16 December 2026. The code through `v5` is on `main` at `c16e03f`; this document is the next commit._
+
+A complete record of what was built, measured, deployed and learned from the
+first session to the current `v5` deployment. It is a narrative companion to the
+per-sprint reports in `reports/` and the reference guide in
+`docs/PROJECT_GUIDE.md`.
+
+---
+
+## Contents
+
+1. [What BikeFlow AI is](#1-what-bikeflow-ai-is)
+2. [Results at a glance](#2-results-at-a-glance)
+3. [Timeline](#3-timeline)
+4. [Data foundation](#4-data-foundation)
+5. [Models, version by version](#5-models-version-by-version)
+6. [The live-state correction](#6-the-live-state-correction-built-disabled)
+7. [Serving: API, queue, prediction log](#7-serving-api-queue-prediction-log)
+8. [Architecture and code map](#8-architecture-and-code-map)
+9. [Engineering practices and decisions](#9-engineering-practices-and-decisions)
+10. [Bugs found and fixed](#10-bugs-found-and-fixed)
+11. [Tests and verification](#11-tests-and-verification)
+12. [Reports and artifacts](#12-reports-and-artifacts)
+13. [What is next](#13-what-is-next)
+14. [Reproduce from scratch](#14-reproduce-from-scratch)
+
+---
+
+## 1. What BikeFlow AI is
+
+BikeFlow AI forecasts short-horizon bike availability per Citi Bike NYC station:
+
+- **Forecasts** — departures and arrivals for the next **30 and 60 minutes**,
+  four pooled LightGBM models (2 horizons × 2 flows), trained locally on 13
+  months of trips plus hourly weather.
+- **Station state** — combines the forecasts with the newest live GBFS snapshot
+  to estimate post-window bikes and docks, a transparent warning/priority
+  score, and a recommendation (`add_bikes`, `remove_bikes`, `monitor`,
+  `unavailable`).
+- **Ranked queue** — `/queue` orders stations by warning score for rebalancing.
+- **Live collector** — archives the Citi Bike GBFS `station_information` and
+  `station_status` feeds every 60 seconds, raw and unmodified.
+- **Local-only AI** — no paid or black-box APIs for the core logic; every model
+  is evaluated on held-out rows and exported as a standalone artifact with a
+  dataset hash, parameters and scores.
+
+Teacher constraints carried through the whole project: local AI, Docker and
+GitHub Actions (Sprint 4), JWT with roles, rate limits, input validation, zero
+hardcoded secrets, and setups that run on an ordinary laptop (here: 8 CPU cores,
+8 GB RAM for training; a 2 vCPU / 3 GB VPS for serving).
+
+---
+
+## 2. Results at a glance
+
+### Deployed model — `v5` (16 December 2026)
+
+Held-out test window: **20 October – 2 November 2026**, untouched during
+training. Baseline: per (station, weekday, time slot) historical mean fitted on
+the same pre-test history.
+
+| Horizon | Flow | Model MAE | Baseline MAE | Improvement | Busy-50 model | Busy-50 baseline |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 30 min | departures | 0.866 | 0.896 | **+3.3%** | 3.26 | 3.26 |
+| 30 min | arrivals | 0.862 | 0.897 | **+4.0%** | 3.21 | 3.27 |
+| 60 min | departures | 1.389 | 1.468 | **+5.4%** | 5.09 | 5.74 |
+| 60 min | arrivals | 1.394 | 1.476 | **+5.6%** | 5.12 | 5.80 |
+
+- 1,294,896 test windows per flow at 30 minutes, 647,448 at 60.
+- 27 features: 6 calendar, 15 weather, 3 holiday, 3 station context.
+- Shrinkage (calibration) fitted on validation: 1.50 / 1.50 at 30 minutes,
+  1.40 / 1.35 at 60.
+- Test windows are scored with the fitted shrinkage weight included.
+
+### Model lineage on their own test windows
+
+| Version | Date | Data | Features | 30 min dep / arr | 60 min dep / arr |
+| --- | --- | --- | --- | ---: | ---: |
+| `v1` | 21 Oct | 3 months (Dec–Feb) | 6 calendar | +13.8% / +13.4% | +8.0% / +7.5% |
+| `v2` | 19 Nov | 13 months | 6 calendar, L1 objective, mean offset | +1.8% / +1.6% | −0.2% / −0.3% |
+| `v3` | 19–20 Nov | 13 months | + 10 hourly weather | +2.1% / +2.4% | +2.9% / +3.0% |
+| `v4` | 20 Nov | 13 months | 27 features, median offset, shrinkage | +3.3% / +3.6% | +4.8% / +5.0% |
+| `v5` | 20 Nov | 13 months | `v4` + 1,200 trees | +3.3% / +4.0% | +5.4% / +5.6% |
+
+Improvement is against each version's baseline on its own test rows. `v1` is
+not comparable with the others: a three-month winter baseline is much weaker
+than a thirteen-month one, and a winter test window is easier than autumn.
+
+**One-line story:** a three-month winter prototype gave a misleading +13%; the
+thirteen-month rebuild first **lost** to a stronger baseline, and diagnosing why
+(L1 objective + per-key offset) produced a modest +1.6–1.8%; weather closed the
+60-minute gap; declarative feature groups, holidays, station context, the median
+offset and calibration moved every flow to +3.3–5.6%; more trees added a small,
+credible 60-minute gain and proved the underfitting diagnosis.
+
+---
+
+## 3. Timeline
+
+| Date | Milestone | What happened |
+| --- | --- | --- |
+| 6 Oct 2026 | Session 1 — data foundation | Collector (GBFS raw snapshots + SQLite poll index), February 2026 trip audit, station mapping, diagnostic table, 9 tests |
+| 14 Oct 2026 | Session 2 — targets and baseline | Three months (Dec 2025–Feb 2026), 5.13M trips; `session2` targets; baseline v0; mandatory progress logging; 2 bugs fixed |
+| 21 Oct 2026 | Sprint 1 — models and API | `v1` four LightGBM models, FastAPI (health, freshness, stations, forecasts, queue, predictions), prediction log, deployed to the Windows VPS; scope change recorded (12-month data, PostgreSQL, weather moved to Sprint 2) |
+| 4 Nov 2026 | Session 4 — host migration and storage fix | Moved to Ubuntu; removed the 11.2 GB duplicated `observations` table (18 MB DB); systemd services; raw retention job removed — all raw history kept |
+| Nov 2026 | Host move to Sydney | Collector, API, 29k snapshots and models moved to the Sydney VPS; London host retired; data on a separate 100 GB disk |
+| 19 Nov 2026 | Session 6 — live audit + Sprint 2 | Audit card for the guest evaluator; 13-month targets; `v2` (L1 + offset); live-state correction built and gated; archive recovered; `v3` weather trained and deployed; slice analysis |
+| 20 Nov 2026 | Sprint 2 — feature architecture | `v4` declarative feature groups, holidays, station context, extended weather, median offset, shrinkage; `v5` capacity check; PR #23 merged; `v5` deployed |
+| 16 Dec 2026 | This document | Collector has run continuously: 68,151 polls, 68,238 raw snapshots, 68,375 logged predictions; `v5` serving; November 2026 trip archive now published on S3 and waiting to be pulled |
+
+Git history: 61 commits on `main` before this document. Issue and PR workflow introduced at the
+coach's request: Sprint 1 cards converted to issues #3–#20, #21 for the
+13-month retrain, PR #22 (v2), PR #23 (v4 architecture).
+
+---
+
+## 4. Data foundation
+
+### 4.1 Trips
+
+Thirteen monthly Citi Bike archives, **October 2025 – October 2026**, 8.1 GB of
+ZIPs, each verified byte-exact against S3 and scanned before ingestion. The
+schema is identical across 2025 and 2026. No partial month was treated as
+complete.
+
+| Month | Rows | Month | Rows |
+| --- | ---: | --- | ---: |
+| 2025-10 | 4,731,900 | 2026-05 | 4,694,878 |
+| 2025-11 | 3,417,052 | 2026-06 | 5,384,468 |
+| 2025-12 | 2,091,620 | 2026-07 | 4,993,137 |
+| 2026-01 | 1,816,391 | 2026-08 | 5,246,236 |
+| 2026-02 | 1,219,444 | 2026-09 | 4,982,855 |
+| 2026-03 | 2,945,753 | 2026-10 | 5,088,365 |
+| 2026-04 | 3,860,371 | **Total** | **50,472,470** |
+
+The first three months (Dec 2025–Feb 2026) total 5,127,455 trips and are kept
+as the Sprint 1 slice (`data/processed/session2/`). The 13-month window is
+`data/processed/v2/`. Timestamps are stored in UTC; calendar features are
+derived in `America/New_York`. Ride IDs were checked for duplicates at month
+boundaries: 0 duplicates across the Sprint 1 slice.
+
+### 4.2 Station mapping
+
+Trip archives use short numeric IDs; GBFS uses UUIDs/legacy IDs. The mapping was
+built by matching `short_name`, name and mean coordinates within 150 m:
+
+| Category | Stations |
+| --- | ---: |
+| Verified active match (`matched`) | 2,130 |
+| Matching ID but currently inactive | 74 |
+| Unmatched | 71 |
+| Name changed, requires review (`renamed_review`) | 2 |
+
+Only `matched` stations are used (2,130). Missing and unmatched IDs are
+**excluded and counted**, never guessed. A live→trip ID bridge is stored in model
+metadata so the API can score live UUIDs with models trained on trip IDs; unseen
+live stations map to one reserved `unknown_station_code`.
+
+### 4.3 Targets and baseline
+
+`bikeflow session2` scans each monthly ZIP in 100k-row chunks, floors trip
+start/end times to UTC windows, and counts departures by start station and
+arrivals by end station into **30- and 60-minute** targets.
+
+- **Eligibility** — a station is considered open between its first and last
+  observed trip day. Inside that span an empty window is a genuine zero; outside
+  it no row exists. Absent data is never zero-filled. Rules documented in
+  `docs/eligibility.md`.
+- **Partitioning** — Parquet `year=/month=/`, ~9 files per month.
+- **Volume** — 40,314,384 rows at 30 minutes, 20,157,192 at 60, 2,130 stations.
+- **Split** — train < 6 Oct 2026, validation 6–19 Oct, untouched test 20 Oct – 2
+  Nov 2026.
+- **Baseline v0** — mean per (station, weekday, slot) from all pre-test history,
+  global-mean fallback (0.0% fallback on the test rows). MAE 0.8958 / 0.8974 at
+  30 minutes and 1.4682 / 1.4763 at 60.
+
+The Sprint 1 baseline on three months was 0.4780 / 0.4718 and 0.8107 / 0.8007.
+The thirteen-month baseline is much stronger because each key has ~58 samples
+instead of ~8 — the central reason the `v2` margin looked smaller than `v1`.
+
+### 4.4 Live GBFS snapshots
+
+- The collector polls the Citi Bike GBFS discovery, `station_information` and
+  `station_status` every 60 seconds, writes each poll as a raw gzip JSON under
+  `raw/gbfs/YYYY/MM/DD/<poll_id>.json.gz`, and indexes it in SQLite (`polls`,
+  `errors`, `predictions`).
+- The source payload is preserved with retrieval time, feed time, TTL and
+  station reporting time. Failures go to `errors`; they are never recorded as
+  observations.
+- **Current archive (16 Dec 2026):** 68,238 raw files, 14 GB, 68,151 indexed
+  polls from 16 October 2026, 2,520 live stations, snapshot age < 60 s.
+- **Outage record:** the Windows host disk filled on 24 October 2026 and
+  collection stopped until 4 November. Files from the tail of 24 October are
+  truncated; the feature builder falls back to the previous intact poll.
+- **Archive recovery:** on 19 November the migrated snapshots were found on the
+  host's second disk (`/data/gbfs`, 19,399 files, 3.8 GB) and merged into the
+  live archive — 29,412 of 29,437 indexed polls present at the time.
+- **Raw data is never deleted.** A 90-day retention job was added on 4 November
+  and removed the same day at the user's request; there is no deletion policy.
+
+### 4.5 Weather
+
+Two caches, both from Open-Meteo (free, no API key), hourly for New York:
+
+| Cache | Contents | Used by |
+| --- | --- | --- |
+| `data/raw/weather/` | 8 base variables + 2 derived (precipitating, cold) | `v3` |
+| `data/raw/weather_ext/` | base + gusts, dew point, snowfall, rain in the last 3 h, 30-day temperature anomaly | `v4`, `v5` |
+
+- Coverage: 10,224 hours, October 2025 – November 2026 (14 months).
+- **No leakage:** training uses the **historical forecast API** — the run that
+  existed at issue time — not a reanalysis of what the weather turned out to be.
+- **Serving:** `bikeflow-weather.timer` archives the live hourly forecast
+  (`past_days=2, forecast_days=3`) to `data/weather/live_forecast.parquet` every
+  30 minutes. The API reads that file; there is no external call on the request
+  path. Missing hours stay NaN, which LightGBM handles.
+- **Join:** by the hour containing the window start; 30- and 60-minute windows
+  read the same hourly value.
+
+### 4.6 Live-state overlap
+
+Snapshots exist from 16 October 2026. The overlap with labelled trips is
+**16–24 October 2026** (before the October archive ends on 31 October):
+871,170 labelled rows at 30 minutes, 434,520 at 60. This overlap trained the
+live-state correction (Section 6). November 2026 labels were not published in
+time for the 19–20 November work; they unlock the correction.
+
+---
+
+## 5. Models, version by version
+
+All versions share: pooled LightGBM (one model serves all 2,130 stations via
+`station_code` as a categorical), chronological split, early stopping on
+validation, test predicted once, artifacts in `data/models/<version>/`.
+`v1`–`v3` used 600 trees max, learning rate 0.05, 31 leaves, 50-round early
+stopping.
+
+### `v1` — 3-month winter prototype (21 October 2026)
+
+- 3 months, 5,127,455 trips, 6 calendar features, LightGBM default L2 objective
+  while early stopping and reporting used L1.
+- 30 min: 0.4119 / 0.4084 against 0.4780 / 0.4718 (+13.8% / +13.4%).
+- 60 min: 0.7462 / 0.7404 against 0.8107 / 0.8007 (+8.0% / +7.5%).
+- Best iteration 72–75 of 600.
+- Artifacts in `data/models/v1/`. Kept for reference; still served until 19
+  November 2026.
+
+**Known limitation:** winter-only training; by November `day_of_year` is outside
+the trained range.
+
+### `v2` — 13-month retrain and the first loss (19 November 2026)
+
+First 13-month run **lost to the baseline by 12.6–14.7%** on every flow
+(30-minute departures 1.008 vs 0.896) and hit the 600-tree cap with validation
+still improving.
+
+Diagnosis, three experiments:
+
+| Experiment | Result | Conclusion |
+| --- | --- | --- |
+| Force `day_of_year` inside the trained range | 1.032 — worse | Extrapolation was not the cause |
+| Score an in-range September window | 1.060 vs 0.941 | Loses in range too |
+| Per-key **median** instead of mean | 0.871 vs 0.896 | The wrong statistic was the cause |
+
+**Cause:** trained with L2 (targets the mean) and scored with L1 (minimised by
+the median). **Fix:** `regression_l1` objective plus an additive per-key offset
+computed from rows strictly before validation, shipped as
+`{horizon}min_{flow}_base.npy`; the API adds it back.
+
+Result — 30 min: 0.8794 / 0.8831 vs 0.8958 / 0.8974 (±1.8% / 1.6%). 60 min:
+1.4713 / 1.4806 vs 1.4682 / 1.4763 (−0.2% / −0.3%), reported as a loss. The
+per-key median offers only 0.53% headroom at 60 minutes (2.79% at 30), which
+was the measured argument that calendar features were exhausted at 60.
+
+Also in `v2`: `unknown_station_code` recorded in metadata (the served
+`station_codes` mapping also contains live-ID bridges, so its length is not the
+category count); offset table sized to include the unseen code; loading pads
+short tables for compatibility. Slice analysis: the gain is off-peak — +3.2% on
+weekends, +2.3% on the quiet 90% of stations, +11% overnight, ~0% at 15:00–18:00.
+
+### `v3` — hourly weather (19–20 November 2026)
+
+- Adds 10 weather features (8 base + `is_precipitating`, `is_cold`).
+- 30 min: 0.8767 / 0.8758 (+2.1% / +2.4%) — barely moves.
+- 60 min: 1.4249 / 1.4325 (+2.9% / +3.0%) — **the 60-minute gap closed**; busy-50
+  falls from 5.81 / 5.86 to 5.39 against a 5.74 / 5.80 baseline.
+- Reading: at 30 minutes the calendar already carries the signal; 60 minutes is
+  the horizon where weather matters.
+- Slice finding: `v3` improves the busiest 10% of stations (+1.3% / +1.8%) and
+  weekends (+3.5% / +3.7%), but is **−2.1% / −1.7% at 07:00–09:00** — commuting
+  is weather-insensitive and the extra features add variance there.
+- New ops piece: `bikeflow-weather.timer` (systemd) archives the live forecast
+  every 30 minutes.
+
+### `v4` — declarative feature groups, calibration and more signals (20 November 2026)
+
+The architectural change:
+
+- `features.py` defines **named groups** and one `build()` used by training and
+  serving. The group list and column order are stored in `metadata.json`; the
+  API rebuilds the same matrix from the live weather archive and the stored
+  station context. A model cannot be fed a different feature set than it was
+  trained on.
+- **27 features:**
+  - `calendar` (6): station code, weekday, hour, minute slot, weekend, day of
+    year.
+  - `weather` (15): temperature, apparent temperature, precipitation, wind,
+    humidity, cloud cover, snow depth, visibility, gusts, dew point, snowfall,
+    `is_precipitating`, `is_cold`, `rain_last_3h`, `temp_anomaly_30d`.
+  - `holiday` (3): US federal holiday observed in New York, day before, day
+    after (Thanksgiving, Independence Day observed, etc., computed locally).
+  - `station` (3): latitude, longitude, number of stations within 500 m.
+- **Median offset** — the per-key constant is the L1-optimal median instead of
+  the mean (one `lexsort` over the training rows, ~20 s per flow).
+- **Validation shrinkage** — a weight λ on the correction is fitted on
+  validation; 0 is the offset table, 1 the raw model. Reported test metrics
+  include λ.
+- Result: 30 min 0.8659 / 0.8649 (+3.3% / +3.6%), 60 min 1.3976 / 1.4023
+  (+4.8% / +5.0%). Against `v2`, 60-minute departures fall 5.0%.
+- Caveats recorded: λ hit its 1.5 cap on all four models (underfitting); the
+  30-minute busiest-50 MAE is level with the baseline (3.26 / 3.24 vs 3.26 /
+  3.27) although the average improves; the groups were added together, so
+  holidays and station context are not isolated by an ablation.
+
+Also fixed here: rolling weather features computed per cached month blanked the
+first week of every month (2,338 empty hours → 167); they are now computed
+after concatenation.
+
+### `v5` — capacity check (20 November 2026)
+
+Same features, **1,200 trees** max:
+
+| Horizon | Flow | `v4` | `v5` | Change | λ `v5` | Trees used |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 30 min | departures | 0.866 | 0.866 | 0.0% | 1.50 | 172 (early stop) |
+| 30 min | arrivals | 0.865 | **0.862** | −0.4% | 1.50 | 1,171 |
+| 60 min | departures | 1.398 | **1.389** | −0.6% | 1.40 | 1,199 |
+| 60 min | arrivals | 1.402 | **1.394** | −0.6% | 1.35 | 1,200 |
+
+The mechanism confirms the gain: the 60-minute weights came off the 1.5 cap
+where the trees used the extra capacity. 30-minute departures had already
+early-stopped at 172 trees; 30-minute arrivals used 1,171 and still wants
+amplification, so it is the one model with capacity left.
+
+**Deployed as `v5`.** Base offset tables are byte-identical to `v4`'s (the
+median does not depend on trees).
+
+### What the numbers mean — and what they do not
+
+- MAE is the average absolute error in trips per station per window. Lower is
+  better.
+- Gains are measured on a **single 14-day window**; 0.4–0.6% differences are
+  inside the noise. The supporting evidence is mechanism (shrinkage moving off
+  the cap) and slice analysis, not the point estimate alone.
+- The model is better on 58.6% of `v2` windows; its edge is largest on weekends
+  and quiet stations and weakest at the morning peak and the busiest stations at
+  30 minutes.
+- `warning_score` is a transparent priority heuristic, **not a calibrated
+  probability**.
+- No lag features: only five weeks of snapshots exist, so a lag would be a
+  train-only artifact serving could not reproduce. Revisit at ~6 months.
+- Capacity and station lifecycle are approximated (first/last observed trip day).
+
+---
+
+## 6. The live-state correction (built, disabled)
+
+**Motivation.** The calendar/weather model cannot see that a station is empty
+right now, although the label is censored by availability: an empty station
+cannot record departures.
+
+**Implementation** (`src/bikeflow/live.py`, `live-features`, `train-live`):
+
+- One row per (station, window) from the last raw snapshot before the window:
+  bikes, docks, capacity, bike ratio, dock ratio, `is_renting`.
+- `train-live` fits the residual around the deployed calendar forecast, holds
+  out the last 20% of windows chronologically, writes the booster either way,
+  and sets `enabled` only when the blend beats the calendar forecast. The API
+  loads a correction only when that flag is set.
+- Trained on the recovered 16–24 October overlap (871,170 rows at 30 min).
+
+**Holdout result:**
+
+| Horizon | Flow | Baseline | Calendar | Blended | Change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 30 min | departures | 0.892 | 0.871 | 0.804 | +7.8% |
+| 30 min | arrivals | 0.894 | 0.874 | 0.799 | +8.5% |
+| 60 min | departures | 1.416 | 1.407 | 1.237 | +12.1% |
+| 60 min | arrivals | 1.424 | 1.415 | 1.237 | +12.6% |
+
+**Why it is disabled.** Every validation window improved — a warning sign. Two
+checks:
+
+1. **Ablation (30 min departures).** Forecast level alone (no live state) gives
+   +7.1%; live state without the level gives +4.0% on 74% of windows. The gain
+   is mostly a recalibration of the calendar model, not a state effect.
+2. **Direction check.** Flows were inferred from consecutive snapshots (a
+   one-bike step is a trip; multi-bike jumps are rebalancing), calibrated on
+   October where the proxy captures 67.9% of labelled departures, then applied to
+   12–19 November: the calendar model is +16.5% **above** the estimate and the
+   blend would be +31.5% above it. October sits above the annual mean and
+   November below it; the correction learned October's direction and would make
+   November worse.
+
+The four artifacts are deployed but `enabled: false` in `live_metrics.json`, with
+the reason written in the file. Re-gate when November labels arrive.
+
+---
+
+## 7. Serving: API, queue, prediction log
+
+`bikeflow serve --version <v>` runs a FastAPI app (uvicorn) bound to
+`127.0.0.1:8000`, reached from the Mac through an SSH tunnel.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health` | status, `model_version`, dataset hash, has_snapshot |
+| `GET /freshness` | snapshot age, `stale` flag, station count |
+| `GET /stations` | latest eligible stations with bikes/docks/disabled counts |
+| `GET /forecasts/{station_id}?horizon=30\|60` | flows, current/expected state, warning score, recommendation, snapshot provenance |
+| `GET /queue?horizon=&limit=` | stations ranked by warning score |
+| `GET /predictions?limit=` | the persisted prediction log |
+| `GET /openapi.json`, `/docs` | schema and interactive docs |
+
+Serving logic:
+
+- **Target** — the next full window boundary (`ceil(horizon)`), not "now".
+- **Features** — the same `features.build` used in training, from the newest
+  snapshot plus the live weather archive and the station context in metadata.
+- **Offset + shrinkage** — prediction = offset table + λ × booster output.
+- **Live correction** — added only if `live_metrics.json` enables it (currently
+  off).
+- **Clamping and state** — negative flows clamped to zero; expected bikes =
+  bikes + arrivals − departures; expected docks = docks + departures − arrivals.
+- **Recommendation** — `add_bikes` when a shortage is expected, `remove_bikes`
+  for overflow, `unavailable` for stations with 0 bikes and 0 docks (excluded
+  from the queue), `monitor` otherwise. `warning_score` = shortage + overflow +
+  0.1 × (departures + arrivals), a priority heuristic, not a probability.
+- **Prediction log** — every forecast and queue row is written to `predictions`
+  before its target window with issue time, target window, horizon, station,
+  model version, snapshot poll id, flows, warning score, recommendation.
+- Snapshot cache is 30 s; per-request SQLite connections; stale snapshots are
+  flagged rather than silently served.
+
+---
+
+## 8. Architecture and code map
+
+### Modules
+
+| Module | Responsibility |
+| --- | --- |
+| `src/bikeflow/gbfs.py` | discovery, HTTPS fetch, URL resolution |
+| `src/bikeflow/collector.py` | 60 s poll loop, raw snapshots, SQLite index, coverage |
+| `src/bikeflow/trips.py` | monthly ZIP schema audit, SHA-256, row counts |
+| `src/bikeflow/session2.py` | station mapping use, UTC windows, 30/60-min targets, eligibility, baseline v0 |
+| `src/bikeflow/features.py` | named feature groups (`calendar`, `weather`, `holiday`, `station`), one `build()` |
+| `src/bikeflow/weather.py` | Open-Meteo historical + live forecast cache, hourly join, derived features |
+| `src/bikeflow/model.py` | training, offsets (mean/median), shrinkage, per-key helper, evaluation, artifacts |
+| `src/bikeflow/live.py` | live-state features, correction trainer, promotion gate, serving features |
+| `src/bikeflow/api.py` | FastAPI app, queue, prediction logging, weather and station context joins |
+| `src/bikeflow/cli.py` | `collect`, `coverage`, `audit-trips`, `session2`, `train`, `train-live`, `live-features`, `weather-fetch`, `weather-collect`, `serve` |
+| `src/bikeflow/progress.py` | timestamped progress logging shared by every stage |
+
+### Feature groups (v4/v5)
+
+| Group | Count | Columns | Source |
+| --- | ---: | --- | --- |
+| `calendar` | 6 | `station_code`, weekday, hour, minute slot, weekend, day of year | window timestamps |
+| `weather` | 15 | temperature, apparent, precipitation, wind, humidity, cloud, snow depth, visibility, gusts, dew point, snowfall, precipitating, cold, rain last 3 h, 30-day temperature anomaly | Open-Meteo archived forecast |
+| `holiday` | 3 | holiday, day before, day after | computed locally |
+| `station` | 3 | latitude, longitude, neighbours within 500 m | verified mapping |
+
+### Artifacts
+
+```
+data/models/
+  v1/  v2/  v3/  v4/  v5/
+    {horizon}min_{flow}.txt        LightGBM booster (4 files)
+    {horizon}min_{flow}_base.npy   per-key offset table (4 files)
+    metadata.json                  dataset hash, months, features, feature groups,
+                                   station codes, unknown code, station context,
+                                   calibration, weather source/digest, params
+    metrics.json                   model vs baseline, busy-50, test windows, iters
+  v2/live_*.txt, live_metrics.json live correction (disabled)
+data/processed/
+  session2/     3-month targets (v1)
+  v2/           13-month targets (v2–v5), manifest, baseline_v0, station_spans
+  live_2026-10_{30,60}min.parquet  live-state features over the overlap
+  live_30min.parquet               live-state features for November
+  proxy_2026-{10,11}_30min.parquet snapshot-derived flow proxies
+data/raw/
+  trips/        13 monthly ZIPs (8.1 GB)
+  weather/      monthly forecast cache (base)
+  weather_ext/  monthly forecast cache (extended)
+data/weather/live_forecast.parquet  live hourly forecast (server)
+data/observations.sqlite            18 MB: polls, errors, predictions
+```
+
+### Deployment topology (as of 16 December 2026)
+
+- **Mac (training)** — 8 cores, 8 GB. All model training and target builds run
+  locally; the VPS is serve-only.
+- **Sydney VPS** (SSH alias `bikeflow`, port 3137, `/srv/bikeflow`) — 2 vCPU /
+  3 GB; root disk 19 GB plus a 100 GB disk at `/data` holding the migrated
+  snapshot archive.
+- **systemd services:** `bikeflow-collector` (poll every 60 s, restart on
+  failure), `bikeflow-api` (`serve --version v5`, `127.0.0.1:8000`, restart on
+  failure), `bikeflow-weather.timer` (live forecast archive every 30 min).
+- **Access:** `ssh bikeflow`, tunnel `ssh -f -N -L 8000:127.0.0.1:8000 bikeflow`.
+- **Retired:** old Windows host and London host; their raw archives were moved
+  to the second disk and merged.
+- **Live numbers (16 Dec 2026):** 68,151 polls, 68,238 raw files (14 GB), 68,375
+  predictions, 2,520 stations, snapshot age 59 s, `stale: false`, `/health` →
+  `v5`.
+
+---
+
+## 9. Engineering practices and decisions
+
+### Workflow
+
+- **Branch + PR.** Each piece of work on a feature branch with descriptive
+  commits, issue references, a PR body listing changes, results and verification.
+  PR #22 (`v2`, merged 19 Nov) and PR #23 (`v4` architecture, merged 20 Nov).
+  Issue #21 tracks the 13-month retrain follow-ups and is closed.
+- **Lint and tests.** `ruff check src tests`, `ruff format --check src tests`,
+  `pytest -q`. **41 tests pass** (16 at Session 4, 24 at v2, 32 at v3, 41 now).
+- **Active logging.** Every long-running stage prints timestamped UTC progress
+  with elapsed seconds — stage boundaries, chunked loops, per-model steps — and
+  flushes each line. Rule in `AGENTS.md`; helper in `progress.py`.
+- **Data safety.** Raw artifacts are local-only (gitignored). No secrets in Git;
+  `.env.example` only. Raw snapshots are never deleted.
+
+### Memory work for the 8 GB laptop
+
+The 13-month build is 40.3M rows at 30 minutes; the original code needed ~6.8 GB
+before LightGBM started. Changes made for the fit, all measured:
+
+| Area | Before | After | Effect |
+| --- | --- | --- | --- |
+| Station column in monthly frames | `string` object pointers | categorical over the matched set | ~2.4 GB saved over ~60M rows |
+| Month selection | `strftime` twice on the full frame | integer day-index range | removes a ~1.5 GB transient |
+| Dataset fingerprint | hash of a 4-column copy | one column at a time | removes a ~1 GB copy |
+| Train/val/test split | three frame copies | boolean masks, slice columns | 38M rows not copied three times |
+| Station encoding | per flow (4×) | per horizon (2×) | halves map/fillna passes |
+| Per-key lookups | per station chunk | per month | 9× fewer index constructions |
+| Target load | full sort by station string | Parquet order | avoids a 40M-row string sort |
+| Horizon loop | both frames retained | previous released | halves peak for the second horizon |
+| Weather join | merge would copy the frame | position assignment of float32 columns | 1.3–2.4 GB instead of a full copy |
+
+Peak RSS: 2.9 GB (`v2`, 6 features), 3.8 GB (`v3`, 16 features), 4.8 GB (`v4`,
+27 features), 4.2 GB (`v5`, 1,200 trees). `v2` took 20 min of compute, `v3` 74 min, `v4` 25 min, `v5` 49 min.
+
+### Decisions worth remembering
+
+- **13 months, not 12.** October 2025 – October 2026 inclusive, because the
+  archives are monthly and October 2026 was available; it contributes only its
+  first five days to training (before the validation boundary).
+- **Keep the matched-only mapping** (2,130 stations); 74 inactive, 71 unmatched,
+  2 renamed excluded and documented.
+- **Keep every version** (`v1`–`v5`) side by side; `v1` remains for reference.
+- **Report losses as losses** (`v2` at 60 minutes; `v3` at 07:00–09:00; the 30-
+  minute busiest-50 tie in `v4`).
+- **Do not fit on inferred labels.** The snapshot-delta proxy is a diagnostic,
+  not a training target; training on it would teach the model the proxy's 32%
+  undercount and the validation would be circular.
+- **Promotion gate in the artifact.** `live_metrics.json` carries `enabled`;
+  serving reads it. A losing candidate never reaches production.
+- **No retention job on raw snapshots.**
+
+---
+
+## 10. Bugs found and fixed
+
+A full 29-entry register is in `docs/PROJECT_GUIDE.md` (§11.2). The most
+instructive ones:
+
+| # | Symptom | Root cause | Fix |
+| ---: | --- | --- | --- |
+| 6 | API reads hung while the collector wrote | one SQLite connection shared across threads | per-request connections + 30 s snapshot cache |
+| 7 | Unknown station id returned fake 0/0 state | no membership check | `404` with a pointer to `/stations` |
+| 8 | Every station got the same prediction | models trained on trip IDs, live feed uses UUIDs | stored the live→trip bridge in metadata |
+| 9 | 30-minute forecast targeted the 60-minute window | `ceil(30min) + 30min` | target is the next boundary: `ceil(horizon)` |
+| 10 | Negative predicted flows | regression can emit small negatives | clamp at zero |
+| 12 | Parquet targets were all zeros | timezone dropped by `.values` grouping | localise windows to UTC at the source; regression test |
+| 13 | Baseline stage took 28+ min | per-station pandas loop (2,130 × 4) | vectorised grid/groupby, seconds |
+| 16 | Collection died 24 Oct–4 Nov | Windows disk full (11.2 GB DB + 1.6 GB raw on 60 GB) | migrated to Ubuntu with a large disk |
+| 17 | Database 11.2 GB for 8,023 polls | `observations` repeated each station's JSON | table removed; DB keeps polls/errors/predictions (18 MB) |
+| 20 | systemd `status=203/EXEC` | venv Python under `/root`, unreadable by service user | copied runtime to `/opt/uv-python`, recreated venv |
+| 26 | `session2` died silently at 13-month scale | casting a tz-aware object array to `datetime64[M]` kills the interpreter | integer month codes from a UTC-naive index; end-to-end test |
+| 27 | `v2` `/queue` returned HTTP 500 (`index 715835 out of bounds`) | offset table sized by `max(station_code)`, but unseen stations map to `max + 1` | table covers the unseen code, fills unseen keys with the global mean, pads short tables on load |
+| 28 | Unseen stations scored as a category that does not exist | `len(station_codes)` used as the unseen code, but the mapping also carries live-ID bridges (4,260 vs 2,130) | `unknown_station_code` stored in metadata; test covers the unseen-station path |
+| 29 | Archive appeared to be missing 19,312 polls | migrated snapshots were on `/data`, a separate disk skipped by `find -xdev` | merged into the live archive; 29,412 of 29,437 present; 112 truncated files fall back to the previous intact poll |
+
+---
+
+## 11. Tests and verification
+
+- **41 tests** across data foundation, session 2 targets, feature groups,
+  weather, the live correction, model training, and the API contract.
+- Coverage highlights: calendar-only features and train-only station encoding;
+  the weather join by containing hour, missing hours, cache hits, month
+  boundaries and the live archive; holiday flags (Thanksgiving, observed 4 July);
+  station neighbour counts; unknown station codes; the no-labelled-overlap
+  refusal; the promotion gate; a full `run_session2` end-to-end run; API
+  forecasts, queue, prediction log, unseen station and weather model paths;
+  `issued < target` for every persisted prediction.
+- Verification sheets: `reports/sprint1/VERIFICATION.txt`,
+  `reports/sprint2/VERIFICATION.txt` — single-line, copy-pasteable commands for
+  the Mac and the VPS.
+- Audit card: `reports/session-6/AUDIT_CARD.md` — opening script, demo sequence,
+  numbers to know cold, Q&A, weakness script, do-nots, kept for the live audit
+  with Pr. Hatim LECHGAR (19 November 2026).
+
+---
+
+## 12. Reports and artifacts
+
+| Path | Content |
+| --- | --- |
+| `reports/first-session/REPORT.md` | Session 1: repository, collection check, February trip audit, mapping, diagnostic table |
+| `reports/session-4/REPORT.md` | Host migration, 11.2 GB → 18 MB storage fix, systemd, retention decision |
+| `reports/sprint1/REPORT.md` | `v1` models vs baseline, API, duplicate ride check, limitations |
+| `reports/sprint2/REPORT.md` | 13-month retrain, the L2/L1 diagnosis, weather, feature groups, calibration, capacity, live correction, slices, bugs, data recovery |
+| `reports/sprint1/model_vs_baseline.json` | `v1` metrics |
+| `reports/sprint2/model_vs_baseline.json` | `v2` metrics |
+| `reports/sprint2/model_vs_baseline_v3.json` | `v3` metrics |
+| `reports/sprint2/model_vs_baseline_v4.json` | `v4` metrics |
+| `reports/sprint2/error_slices_30min.json`, `error_slices_v3_30min.json` | slice analysis by hour, weekend, station busyness |
+| `reports/session-6/AUDIT_CARD.md` | live audit script |
+| `docs/PROJECT_GUIDE.md` | architecture, data rules, feature groups, results, issue register, timeline, status |
+| `docs/eligibility.md` | eligibility rules for snapshots, targets and the queue |
+| `ops/ubuntu-host.md` | Ubuntu host runbook: systemd units, tunnel, weather timer |
+| `PLAN.md` | session/sprint plan with recorded scope changes |
+| `README.md` | install, commands, endpoints, data notes |
+| `data/models/v1..v5/` | model artifacts and metrics (local) |
+| `data/processed/` | targets, manifests, live features, proxies (local) |
+
+---
+
+## 13. What is next
+
+### Immediate — unlocked by the November archive
+
+The **November 2026 trip archive is published on S3** (`202611-citibike-tripdata.zip`
+returned HTTP 200 on 16 December). That creates labelled snapshots from 4
+November onward and unlocks:
+
+1. Download and audit `202611`, rebuild targets, and run `live-features` /
+   `train-live` for the November overlap. The promotion gate decides `enabled`.
+2. Re-check the calendar/weather model on November labels: the level bias that
+   motivated the live correction can be measured directly instead of through
+   the proxy.
+
+### Sprint 2 remaining
+
+- React dashboard: station map, normal/warning/critical states, both horizons,
+  ranked queue, station detail, freshness, recorded replay.
+- PostgreSQL behind a storage abstraction (SQLite→Postgres as configuration).
+- Predictions retention/deduplication (`/queue` writes ~2,500 rows per call).
+
+### Sprint 3 — robustness, security, evaluation
+
+- JWT auth with operator/admin roles, rate limits, input validation, baseline
+  fallback.
+- Warning-quality evaluation against later snapshots: precision, recall, lead
+  time, top-K capture.
+
+### Sprint 4 — industrialization
+
+- Docker for API, worker, database, training/prediction jobs.
+- GitHub Actions CI/CD, object storage for raw snapshots (a second copy — the
+  archive currently lives on one host), scheduled retraining with MLflow, drift
+  checks, a promotion gate demonstrated with accepted and rejected candidates.
+
+### Modelling backlog, in expected-value order
+
+1. **Segment calibration** — per-hour or per-busyness shrinkage weights; peaks
+   could fall back to the offset table. Fixes the 07:00–09:00 regression.
+2. **Feature-group ablation** — did holidays and station context pay? They were
+   added together; four 25-minute runs separate them.
+3. **Rolling-origin evaluation** — 8 windows across 13 months with paired
+   bootstrap; the current 14-day window cannot resolve 0.5%.
+4. **Live state and censoring** — re-gate the correction with real labels; try
+   availability-at-issue-time features.
+5. **Two-part / Tweedie model** — 46% of 60-minute windows are zero.
+6. **Quantile forecasts** (P10/P50/P90) — improve the decision even where MAE
+   does not move.
+7. **Lags and events** — once snapshot history is long enough; arenas/stadiums
+   are hard to source but large at a few stations.
+
+---
+
+## 14. Reproduce from scratch
+
+```sh
+# Environment
+uv sync --locked --extra dev
+uv run pytest -q
+uv run ruff check src tests
+
+# Trip data — 13 monthly archives (Oct 2025 – Oct 2026)
+for m in 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610; do
+  curl --fail --location --retry 3 --output data/raw/trips/$m-citibike-tripdata.zip \
+    https://s3.amazonaws.com/tripdata/$m-citibike-tripdata.zip
+done
+
+# Targets and baseline v0 (13 months)
+uv run bikeflow session2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 --out data/processed/v2
+
+# Weather caches (historical forecast API)
+uv run bikeflow weather-fetch --start 2025-10-01 --end 2026-11-03 --cache data/raw/weather
+uv run bikeflow weather-fetch --start 2025-10-01 --end 2026-11-03 --cache data/raw/weather_ext
+
+# v2: 13 months, L1 objective, mean offset
+uv run bikeflow train --version v2 --targets data/processed/v2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610
+
+# v3: + 10 hourly weather features
+uv run bikeflow train --version v3 --targets data/processed/v2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 --weather
+
+# v4: feature groups, median offset, calibration
+uv run bikeflow train --version v4 --targets data/processed/v2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 --feature-groups calendar weather holiday station --weather-cache data/raw/weather_ext --offset median
+
+# v5: same features, 1,200 trees (deployed)
+uv run bikeflow train --version v5 --targets data/processed/v2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 --feature-groups calendar weather holiday station --weather-cache data/raw/weather_ext --offset median --trees 1200
+
+# Serving
+uv run bikeflow weather-collect                      # archive the live forecast
+uv run bikeflow serve --version v5 --port 8000
+
+# Live-state correction over the October overlap
+uv run bikeflow live-features --version v2 --start 2026-10-16 --end 2026-10-25 --horizon 30 --out data/processed/live_2026-10_30min.parquet
+uv run bikeflow train-live --version v2 --live data/processed/live_2026-10_30min.parquet --horizon 30 --flow departures
+```
+
+On the VPS: `ops/ubuntu-host.md` documents the systemd units
+(`bikeflow-collector`, `bikeflow-api`, `bikeflow-weather.timer`), the SSH tunnel
+and the data layout.
