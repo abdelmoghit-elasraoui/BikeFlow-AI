@@ -1,4 +1,4 @@
-"""Stochastic risk scoring: Poisson/Skellam risk, target search and states."""
+"""Stochastic risk scoring: Poisson/Skellam risk, service-level target and states."""
 
 import math
 
@@ -9,8 +9,16 @@ from scipy.stats import poisson
 from bikeflow.scoring import classify_stations, score_stations
 
 
-def state(bikes, docks, capacity=0):
-    return {"num_bikes_available": bikes, "num_docks_available": docks, "capacity": capacity}
+def service_target(bikes, docks, dep, arr, z=1.645):
+    active = bikes + docks
+    required_bikes = dep + z * math.sqrt(dep)
+    required_docks = arr + z * math.sqrt(arr)
+    if active <= 0:
+        return 0.0
+    if required_bikes + required_docks <= active:
+        return (required_bikes + active - required_docks) / 2
+    total = required_bikes + required_docks
+    return active * required_bikes / total if total > 0 else active / 2
 
 
 def test_matches_brute_force_distribution():
@@ -30,60 +38,82 @@ def test_matches_brute_force_distribution():
         dist = np.convolve(poisson.pmf(ks, arr[i]), poisson.pmf(ks, dep[i])[::-1])
         dist /= dist.sum()
         b, k = int(bikes[i]), int(docks[i])
-        active = b + k
         risk = (np.clip(-b - ns, 0, None) * dist).sum() + (np.clip(ns - k, 0, None) * dist).sum()
         assert scored["risk_score"][i] == pytest.approx(risk, abs=1e-9)
         assert scored["p_empty"][i] == pytest.approx(dist[ns < -b].sum(), abs=1e-9)
         assert scored["p_full"][i] == pytest.approx(dist[ns > k].sum(), abs=1e-9)
-        candidates = np.arange(active + 1)
-        risks = (
-            np.clip(-candidates[:, None] - ns[None, :], 0, None) @ dist
-            + np.clip(ns[None, :] - (active - candidates[:, None]), 0, None) @ dist
+        assert scored["expected_bikes_shortfall"][i] == pytest.approx(
+            (np.clip(-b - ns, 0, None) * dist).sum(), abs=1e-9
         )
-        best = risks.min()
-        nearest = np.where(risks <= best + 0.005)[0]
-        expected_target = nearest[np.argmin(np.abs(nearest - b))]
-        assert scored["target_bikes"][i] == expected_target
+        assert scored["expected_docks_shortfall"][i] == pytest.approx(
+            (np.clip(ns - k, 0, None) * dist).sum(), abs=1e-9
+        )
+        target = service_target(b, k, float(dep[i]), float(arr[i]))
+        rounded_target = int(math.floor(target + 0.5))
+        assert scored["target_bikes"][i] == rounded_target
+        assert scored["suggested_bikes"][i] == rounded_target - b
+        active = b + k
+        assert scored["imbalance_ratio"][i] == pytest.approx(
+            abs(scored["suggested_bikes"][i]) / active if active else 0.0, abs=1e-9
+        )
 
 
-def test_full_station_at_night_moves_just_enough():
-    # 14 bikes, 0 docks, 19 capacity, one expected arrival in 30 minutes.
-    # Moving 4 bikes creates docks until the expected blocked arrivals are
-    # nearly zero; the old rule would always have said -3.
+def test_full_station_at_night_gets_capacity_based_quantity():
+    # 14 bikes, 0 docks, 19 capacity, one expected arrival in 30 min.
     result = score_stations([14], [0], [19], [0.0], [1.0])
     assert result["risk_score"][0] == pytest.approx(1.0, abs=0.05)
     assert result["p_full"][0] == pytest.approx(1 - math.exp(-1.0), abs=0.01)
-    assert result["suggested_bikes"][0] == -4
-    assert result["target_bikes"][0] == 10
+    # target = (required_docks=2.645 ... centre of [0, 14 - 2.645]) = 5.68 -> 6
+    assert result["target_bikes"][0] == 6
+    assert result["suggested_bikes"][0] == -8
+    assert result["imbalance_ratio"][0] == pytest.approx(8 / 14, abs=1e-3)
 
 
-def test_large_full_station_with_tiny_flow_moves_one_bike():
+def test_large_full_station_gets_a_large_real_move():
     result = score_stations([72], [0], [76], [0.0], [0.07])
     assert result["risk_score"][0] == pytest.approx(0.07, abs=0.01)
-    assert result["suggested_bikes"][0] == -1
+    # Half of its 72 active slots is the target when flows are tiny.
+    assert result["target_bikes"][0] == 36
+    assert result["suggested_bikes"][0] == -36
 
 
 def test_empty_station_with_departures_gets_a_real_quantity():
     result = score_stations([0], [20], [20], [2.0], [0.0])
     assert result["risk_score"][0] == pytest.approx(2.0, abs=1e-6)
     assert result["p_empty"][0] == pytest.approx(1 - math.exp(-2.0), abs=0.01)
-    assert result["suggested_bikes"][0] > 0
-    assert result["target_bikes"][0] == 7
+    assert result["target_bikes"][0] == 12
+    assert result["suggested_bikes"][0] == 12
 
 
 def test_balanced_station_needs_no_move():
     result = score_stations([20], [20], [40], [1.0], [1.0])
     assert result["risk_score"][0] == pytest.approx(0.0, abs=1e-6)
     assert result["suggested_bikes"][0] == 0
+    assert result["imbalance_ratio"][0] == 0
     recommendations, states = classify_stations(
-        [20], [20], [40], result["risk_score"], result["suggested_bikes"]
+        [20],
+        [20],
+        [40],
+        result["risk_score"],
+        result["suggested_bikes"],
+        result["imbalance_ratio"],
     )
     assert recommendations == ["monitor"]
     assert states == ["normal"]
 
 
+def test_quantities_vary_across_stations():
+    cases = [(0, 20, 20), (20, 20, 40), (30, 0, 30), (5, 15, 20), (14, 0, 19), (10, 20, 30)]
+    result = score_stations(
+        [c[0] for c in cases], [c[1] for c in cases], [c[2] for c in cases], [0.0] * 6, [0.0] * 6
+    )
+    suggestions = result["suggested_bikes"].tolist()
+    # Not a single fixed threshold: different occupancies yield different moves.
+    assert len(set(suggestions)) >= 5
+    assert max(suggestions) > 5 and min(suggestions) < -5
+
+
 def test_risk_is_continuous_and_uncapped():
-    # More expected flow on the same state gives a larger risk; sizes differ.
     risks = [
         score_stations([0], [20], [20], [flow], [0.0])["risk_score"][0]
         for flow in (0.5, 1.0, 2.0, 5.0)
@@ -95,18 +125,29 @@ def test_risk_is_continuous_and_uncapped():
 def test_degraded_and_unavailable_are_classified_before_moves():
     scored = score_stations([2, 0], [0, 0], [22, 22], [0.0, 0.0], [0.0, 0.0])
     recommendations, states = classify_stations(
-        [2, 0], [0, 0], [22, 22], scored["risk_score"], scored["suggested_bikes"]
+        [2, 0],
+        [0, 0],
+        [22, 22],
+        scored["risk_score"],
+        scored["suggested_bikes"],
+        scored["imbalance_ratio"],
     )
     assert recommendations == ["inspect", "unavailable"]
     assert states == ["degraded", "unavailable"]
 
 
-def test_states_follow_expected_blocked_trips():
-    scored = score_stations(
-        [14, 3, 20], [0, 24, 20], [19, 30, 40], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0]
-    )
+def test_states_use_risk_and_imbalance():
+    bikes, docks, capacity = [14, 3, 20], [0, 24, 20], [19, 30, 40]
+    scored = score_stations(bikes, docks, capacity, [0.0, 1.0, 1.0], [1.0, 0.0, 1.0])
     recommendations, states = classify_stations(
-        [14, 3, 20], [0, 24, 20], [19, 30, 40], scored["risk_score"], scored["suggested_bikes"]
+        bikes,
+        docks,
+        capacity,
+        scored["risk_score"],
+        scored["suggested_bikes"],
+        scored["imbalance_ratio"],
     )
     assert recommendations == ["remove_bikes", "add_bikes", "monitor"]
-    assert states == ["critical", "normal", "normal"]
+    # Full station: risk 1.0 -> critical. 3 bikes / 24 docks: move 12 of 27
+    # active slots (imbalance 0.44) -> warning even though risk is only 0.02.
+    assert states == ["critical", "warning", "normal"]

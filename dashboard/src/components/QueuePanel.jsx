@@ -17,13 +17,14 @@ export default function QueuePanel({ stations, selectedId, onSelect, horizon }) 
           (row) =>
             row.risk_score !== null &&
             row.risk_score !== undefined &&
-            (row.risk_score >= 0.01 ||
-              ['add_bikes', 'remove_bikes', 'inspect'].includes(row.recommendation)),
+            (row.suggested_bikes !== 0 ||
+              row.risk_score >= 0.01 ||
+              row.recommendation === 'inspect'),
         )
         .sort(
           (a, b) =>
-            b.risk_score - a.risk_score ||
-            Math.abs(b.suggested_bikes || 0) - Math.abs(a.suggested_bikes || 0),
+            (b.priority_score ?? 0) - (a.priority_score ?? 0) ||
+            b.risk_score - a.risk_score,
         ),
     [stations],
   )
@@ -38,7 +39,7 @@ export default function QueuePanel({ stations, selectedId, onSelect, horizon }) 
     <aside className="panel queue-panel" aria-label="Ranked rebalancing queue">
       <header className="panel-header">
         <h2>Rebalancing queue</h2>
-        <span className="muted">{horizon} min · risk = expected blocked trips</span>
+        <span className="muted">{horizon} min · priority = risk + imbalance</span>
       </header>
       <div className="state-summary">
         <span><i style={{ background: STATE_COLORS.critical }} /> {counts.critical} critical</span>
@@ -70,12 +71,26 @@ export default function QueuePanel({ stations, selectedId, onSelect, horizon }) 
                   <span className="queue-meta">
                     {RECOMMENDATION_LABELS[recommendation] || recommendation || '—'} ·{' '}
                     {['add_bikes', 'remove_bikes'].includes(recommendation)
-                      ? `${formatQuantity(row)} · target ${row.target_bikes} bikes`
-                      : `${row.current_bikes ?? '—'} bikes, ${row.current_docks ?? '—'} docks`}
+                      ? `target ${row.target_bikes} bikes · risk ${formatNumber(row.risk_score, 2)}`
+                      : row.recommendation === 'inspect'
+                        ? `${row.current_bikes ?? '—'} bikes, ${row.current_docks ?? '—'} docks`
+                        : `risk ${formatNumber(row.risk_score, 2)}`}
                   </span>
                 </span>
-                <span className="score" title="Risk: expected blocked departures + arrivals in the window">
-                  {formatNumber(row.risk_score, 2)}
+                <span
+                  className="score-cell"
+                  title={`Suggested move ${row.suggested_bikes} bikes · priority ${formatNumber(row.priority_score, 2)} · risk ${formatNumber(row.risk_score, 2)}`}
+                >
+                  <span
+                    className={`score${row.suggested_bikes > 0 ? ' move-add' : row.suggested_bikes < 0 ? ' move-remove' : ''}`}
+                  >
+                    {row.suggested_bikes > 0
+                      ? `+${row.suggested_bikes}`
+                      : row.suggested_bikes < 0
+                        ? `−${Math.abs(row.suggested_bikes)}`
+                        : '—'}
+                  </span>
+                  <span className="score-unit">{row.suggested_bikes ? 'bikes' : ''}</span>
                 </span>
               </button>
             </li>

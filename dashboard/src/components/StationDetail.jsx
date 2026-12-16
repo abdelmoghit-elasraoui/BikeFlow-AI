@@ -68,6 +68,8 @@ function ForecastCard({ horizon, forecast, active }) {
         <div><dt>Target bikes</dt><dd>{forecast.target_bikes ?? '—'}</dd></div>
         <div><dt>P(empty)</dt><dd>{formatPercent(forecast.p_empty)}</dd></div>
         <div><dt>P(full)</dt><dd>{formatPercent(forecast.p_full)}</dd></div>
+        <div><dt>Off balance</dt><dd>{formatPercent(forecast.imbalance_ratio)}</dd></div>
+        <div><dt>Priority</dt><dd>{formatNumber(forecast.priority_score, 2)}</dd></div>
       </dl>
       <p className="meta-line">
         Model <code>{forecast.model_version || '—'}</code> · issued {formatUtc(forecast.issued_at)} · target{' '}
@@ -136,8 +138,13 @@ export default function StationDetail({ detail, history, replay, activeHorizon }
           models of the forecast flows (Skellam net change). It is a number of trips per window, not a capped score.
         </li>
         <li>
-          Suggested quantity is the move that minimises that expected loss across the station&apos;s active slots;
-          the target bikes count is shown next to it. Degraded stations are marked inspect instead.
+          Target bikes is the centre of the 95% Poisson service range for the next window (half the active
+          slots when flows are near zero); suggested quantity = target − current bikes. Degraded stations are
+          marked inspect instead.
+        </li>
+        <li>
+          Priority = risk + off-balance fraction (|move| / active slots). States: critical at risk ≥ 0.5 or
+          off-balance ≥ 50%; warning at risk ≥ 0.05 or off-balance ≥ 25%.
         </li>
         {replay ? <li>Replay view: the numbers are recorded predictions, not a live recomputation.</li> : null}
       </ul>
