@@ -13,12 +13,22 @@ export default function QueuePanel({ stations, selectedId, onSelect, horizon }) 
   const ranked = useMemo(
     () =>
       [...(stations || [])]
-        .filter((row) => row.warning_score !== null && row.warning_score !== undefined)
-        .sort((a, b) => b.warning_score - a.warning_score),
+        .filter(
+          (row) =>
+            row.risk_score !== null &&
+            row.risk_score !== undefined &&
+            (row.risk_score >= 0.01 ||
+              ['add_bikes', 'remove_bikes', 'inspect'].includes(row.recommendation)),
+        )
+        .sort(
+          (a, b) =>
+            b.risk_score - a.risk_score ||
+            Math.abs(b.suggested_bikes || 0) - Math.abs(a.suggested_bikes || 0),
+        ),
     [stations],
   )
   const counts = useMemo(() => {
-    const result = { critical: 0, warning: 0, normal: 0, unavailable: 0, unknown: 0 }
+    const result = { critical: 0, warning: 0, degraded: 0, normal: 0, unavailable: 0, unknown: 0 }
     for (const row of stations || []) result[row.state] = (result[row.state] || 0) + 1
     return result
   }, [stations])
@@ -28,11 +38,14 @@ export default function QueuePanel({ stations, selectedId, onSelect, horizon }) 
     <aside className="panel queue-panel" aria-label="Ranked rebalancing queue">
       <header className="panel-header">
         <h2>Rebalancing queue</h2>
-        <span className="muted">{horizon} min horizon</span>
+        <span className="muted">{horizon} min · risk = expected blocked trips</span>
       </header>
       <div className="state-summary">
         <span><i style={{ background: STATE_COLORS.critical }} /> {counts.critical} critical</span>
         <span><i style={{ background: STATE_COLORS.warning }} /> {counts.warning} warning</span>
+        {counts.degraded ? (
+          <span><i style={{ background: STATE_COLORS.degraded }} /> {counts.degraded} degraded</span>
+        ) : null}
         <span><i style={{ background: STATE_COLORS.normal }} /> {counts.normal} normal</span>
         {counts.unknown ? <span><i style={{ background: STATE_COLORS.unknown }} /> {counts.unknown} no forecast</span> : null}
       </div>
@@ -55,12 +68,14 @@ export default function QueuePanel({ stations, selectedId, onSelect, horizon }) 
                     {row.name || row.station_id.slice(0, 12)}
                   </span>
                   <span className="queue-meta">
-                    {recommendation ? RECOMMENDATION_LABELS[recommendation] : '—'} · {formatQuantity(row)} ·{' '}
-                    {row.current_bikes ?? '—'} bikes → {formatNumber(row.expected_bikes_after, 1)}
+                    {RECOMMENDATION_LABELS[recommendation] || recommendation || '—'} ·{' '}
+                    {['add_bikes', 'remove_bikes'].includes(recommendation)
+                      ? `${formatQuantity(row)} · target ${row.target_bikes} bikes`
+                      : `${row.current_bikes ?? '—'} bikes, ${row.current_docks ?? '—'} docks`}
                   </span>
                 </span>
-                <span className="score" title="Priority score: expected shortage + overflow + 0.1 × flow">
-                  {formatNumber(row.warning_score, 2)}
+                <span className="score" title="Risk: expected blocked departures + arrivals in the window">
+                  {formatNumber(row.risk_score, 2)}
                 </span>
               </button>
             </li>
@@ -72,7 +87,9 @@ export default function QueuePanel({ stations, selectedId, onSelect, horizon }) 
           Show more ({ranked.length - limit} remaining)
         </button>
       ) : null}
-      {ranked.length === 0 ? <p className="muted padded">No predictions for this view.</p> : null}
+      {ranked.length === 0 ? (
+        <p className="muted padded">No station has risk or an action in this window.</p>
+      ) : null}
     </aside>
   )
 }
