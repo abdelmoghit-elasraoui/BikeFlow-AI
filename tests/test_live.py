@@ -57,9 +57,8 @@ def write_polls(root, start, days, horizon=30, stations=("a", "b")):
 def seed_snapshot(data_dir, poll_id, stations, now):
     """One raw poll plus its polls row, the shape the API reads at serving."""
 
-    from bikeflow import collector
+    from bikeflow.store import Store
 
-    db = collector.connect(data_dir)
     raw_dir = data_dir / "raw" / "gbfs" / "2026" / "01" / "01"
     raw_dir.mkdir(parents=True, exist_ok=True)
     raw = raw_dir / f"{poll_id}.json.gz"
@@ -80,26 +79,22 @@ def seed_snapshot(data_dir, poll_id, stations, now):
             },
             stream,
         )
-    db.execute(
-        "INSERT INTO polls (id,retrieved_at,source_updated,status_hash,repeated_source,"
-        "raw_path,station_count,invalid_count,stale_count,ttl,eligible_count) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            poll_id,
-            now.isoformat(),
-            str(int(now.timestamp())),
-            "hash",
-            0,
-            str(raw.relative_to(data_dir)),
-            len(stations),
-            0,
-            0,
-            60,
-            len(stations),
-        ),
+    store = Store.from_data_dir(data_dir)
+    store.insert_poll(
+        {
+            "id": poll_id,
+            "retrieved_at": now.isoformat(),
+            "source_updated": str(int(now.timestamp())),
+            "status_hash": "hash",
+            "repeated_source": 0,
+            "raw_path": str(raw.relative_to(data_dir)),
+            "station_count": len(stations),
+            "invalid_count": 0,
+            "stale_count": 0,
+            "ttl": 60,
+            "eligible_count": len(stations),
+        }
     )
-    db.commit()
-    db.close()
 
 
 def test_poll_timestamp_reads_the_filename():

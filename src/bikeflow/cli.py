@@ -85,6 +85,25 @@ def main():
         "weather-collect", help="Archive the live hourly forecast for serving"
     )
     weather_collect.add_argument("--cache", type=Path, default=Path("data/weather"))
+    migrate = sub.add_parser(
+        "migrate-store", help="Copy polls, errors and predictions from SQLite into a store URL"
+    )
+    migrate.add_argument(
+        "--sqlite",
+        type=Path,
+        default=None,
+        help="source SQLite file (default: <data-dir>/observations.sqlite)",
+    )
+    migrate.add_argument("--to", required=True, help="target URL, e.g. postgresql://...")
+    prune = sub.add_parser(
+        "prune-predictions", help="Delete prediction rows older than the retention period"
+    )
+    prune.add_argument(
+        "--days", type=int, default=None, help="default: BIKEFLOW_PREDICTIONS_RETENTION_DAYS or 30"
+    )
+    prune.add_argument(
+        "--store", default=None, help="store URL (default: BIKEFLOW_DATABASE_URL or SQLite)"
+    )
     serve = sub.add_parser("serve", help="Serve forecasts and the ranked queue")
     serve.add_argument("--version", default="v1")
     serve.add_argument("--models", type=Path, default=Path("data/models"))
@@ -200,6 +219,18 @@ def main():
                 default=str,
             )
         )
+    if args.command == "migrate-store":
+        from .store import migrate_sqlite
+
+        source = args.sqlite or (args.data_dir / "observations.sqlite")
+        print(json.dumps(migrate_sqlite(str(source), args.to), indent=2))
+    if args.command == "prune-predictions":
+        from .store import Store, default_retention_days
+
+        store = Store.from_data_dir(args.data_dir, args.store)
+        days = default_retention_days() if args.days is None else args.days
+        deleted = store.prune_predictions(days)
+        print(json.dumps({"deleted": deleted, "retention_days": days}))
     if args.command == "serve":
         import uvicorn
 

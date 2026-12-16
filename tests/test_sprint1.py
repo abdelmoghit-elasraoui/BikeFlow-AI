@@ -53,43 +53,38 @@ def test_training_writes_artifacts_and_beats_obvious_baseline(tiny_dataset, tmp_
     assert metadata["feature_columns"] == feature_columns()
 
 
-def _write_snapshot(data_dir, poll_id, stations, now):
+def _write_snapshot(data_dir, poll_id, stations, now, information=None):
     """Persist one raw poll plus its polls row, as the collector would."""
-    from bikeflow import collector
+    from bikeflow.store import Store
 
-    db = collector.connect(data_dir)
     raw_dir = data_dir / "raw" / "gbfs" / "2026" / "01" / "01"
-    raw_dir.mkdir(parents=True)
+    raw_dir.mkdir(parents=True, exist_ok=True)
     raw = raw_dir / f"{poll_id}.json.gz"
+    bundle = {
+        "poll_id": poll_id,
+        "station_status": {"payload": {"data": {"stations": stations}}},
+    }
+    if information:
+        bundle["station_information"] = {"payload": {"data": {"stations": information}}}
     with gzip.open(raw, "wt", encoding="utf-8") as stream:
-        json.dump(
-            {
-                "poll_id": poll_id,
-                "station_status": {"payload": {"data": {"stations": stations}}},
-            },
-            stream,
-        )
+        json.dump(bundle, stream)
     eligible = sum(1 for s in stations if s["is_installed"] and s["is_renting"])
-    db.execute(
-        "INSERT INTO polls (id,retrieved_at,source_updated,status_hash,repeated_source,"
-        "raw_path,station_count,invalid_count,stale_count,ttl,eligible_count) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            poll_id,
-            now.isoformat(),
-            str(int(now.timestamp())),
-            "hash",
-            0,
-            str(raw.relative_to(data_dir)),
-            len(stations),
-            0,
-            0,
-            60,
-            eligible,
-        ),
+    store = Store.from_data_dir(data_dir)
+    store.insert_poll(
+        {
+            "id": poll_id,
+            "retrieved_at": now.isoformat(),
+            "source_updated": str(int(now.timestamp())),
+            "status_hash": "hash",
+            "repeated_source": 0,
+            "raw_path": str(raw.relative_to(data_dir)),
+            "station_count": len(stations),
+            "invalid_count": 0,
+            "stale_count": 0,
+            "ttl": 60,
+            "eligible_count": eligible,
+        }
     )
-    db.commit()
-    db.close()
 
 
 def test_api_serves_forecasts_and_persists_predictions(tiny_dataset, tmp_path):
