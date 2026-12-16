@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from .features import build as build_feature_groups
 from .gbfs import utc_now
 from .live import CORRECTION_FEATURES, serving_features
-from .model import feature_columns
+from .model import calibration_weight, feature_columns, poisson_predict
 from .scoring import classify_stations, score_stations
 from .store import Store
 from .weather import load_live
@@ -176,10 +176,33 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
     station_context = metadata.get("station_context")
     context_frame = None
     if station_context:
+        station_columns = metadata.get("station_columns") or [
+            "latitude",
+            "longitude",
+            "neighbours_500m",
+        ]
         context_frame = pd.DataFrame(
             [(int(code), *values) for code, values in station_context.items()],
-            columns=["station_code", "latitude", "longitude", "neighbours_500m"],
+            columns=["station_code", *station_columns],
         )
+        for name in station_columns:
+            if name not in ("neighbours_500m",):
+                context_frame[name] = pd.to_numeric(context_frame[name], errors="coerce")
+    events_frame = None
+    if "events" in feature_groups:
+        from .features import load_events
+
+        event_source = (metadata.get("events") or {}).get("source")
+        event_path = None
+        for candidate in (
+            event_source,
+            data_dir / "events" / "nyc_events.csv",
+            data_dir / "events.csv",
+        ):
+            if candidate and Path(candidate).exists():
+                event_path = candidate
+                break
+        events_frame = load_events(event_path)
     # The unknown code is the first index past the trained categories, not the
     # size of the served mapping: station_codes also carries live-id bridges.
     unknown_code = metadata.get("unknown_station_code", max(station_codes.values(), default=-1) + 1)
@@ -189,15 +212,34 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
     # written before this bound existed were sized by max(station_code) and
     # raised IndexError on the unknown category, so pad instead of trusting it.
     needed = (int(unknown_code) + 1) * 336
+
+    def load_table(path):
+        if not path.exists():
+            return None
+        table = np.load(path)
+        if table.size < needed:
+            table = np.pad(table, (0, needed - table.size), constant_values=float(table.mean()))
+        return table
+
     for horizon in (30, 60):
         for flow in ("departures", "arrivals"):
-            path = models_dir / f"{horizon}min_{flow}_base.npy"
-            if not path.exists():
-                continue
-            table = np.load(path)
-            if table.size < needed:
-                table = np.pad(table, (0, needed - table.size), constant_values=float(table.mean()))
-            base_tables[(horizon, flow)] = table
+            table = load_table(models_dir / f"{horizon}min_{flow}_base.npy")
+            if table is not None:
+                base_tables[(horizon, flow)] = table
+    decision_models = {}
+    decision_tables = {}
+    decision_meta = metadata.get("decision_model") or {}
+    if decision_meta.get("objective") == "poisson":
+        for horizon in (30, 60):
+            for flow in ("departures", "arrivals"):
+                entry = decision_meta.get("models", {}).get(f"{horizon}min", {}).get(flow)
+                if not entry:
+                    continue
+                model_path = models_dir / entry["model_file"]
+                table = load_table(models_dir / entry["base_file"])
+                if model_path.exists() and table is not None:
+                    decision_models[(horizon, flow)] = lgb.Booster(model_file=str(model_path))
+                    decision_tables[(horizon, flow)] = table
     # The live-state correction is additive on top of the calendar forecast and
     # is only loaded when it beat that forecast on its own held-out overlap.
     live_models = {}
@@ -211,7 +253,10 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                     continue
                 path = models_dir / entry["model_file"]
                 if path.exists():
-                    live_models[(horizon, flow)] = lgb.Booster(model_file=str(path))
+                    live_models[(horizon, flow)] = {
+                        "booster": lgb.Booster(model_file=str(path)),
+                        "features": entry.get("features", CORRECTION_FEATURES),
+                    }
     cache = {}
     raw_cache = {}
     history_cache = {}
@@ -244,7 +289,13 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             # The archived forecast, read at request time: no external call on
             # the serving path. Missing hours stay NaN and LightGBM handles it.
             weather = load_live(data_dir / "weather")
-        frame = build_feature_groups(frame, feature_groups, weather=weather, context=context_frame)
+        frame = build_feature_groups(
+            frame,
+            feature_groups,
+            weather=weather,
+            context=context_frame,
+            events=events_frame,
+        )
         predictions = {}
         used_fallback = False
         slot = (
@@ -259,15 +310,25 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         )
         for flow in ("departures", "arrivals"):
             booster = models[(horizon, flow)]
-            # Shrinkage is fitted on validation; 1.0 reproduces the raw model.
-            weight = calibration.get(f"{horizon}min", {}).get(flow, 1.0)
             table = base_tables.get((horizon, flow))
-            if booster is None:
+            decision = decision_models.get((horizon, flow))
+            if decision is not None:
+                raw = poisson_predict(
+                    decision, frame, model_features, decision_tables[(horizon, flow)][key]
+                )
+            elif booster is None:
                 if table is None:
                     raise HTTPException(503, f"No {flow} model or baseline table available")
                 raw = table[key].astype(np.float64)
                 used_fallback = True
             else:
+                # Shrinkage is fitted on validation; 1.0 reproduces the raw model.
+                cal_entry = calibration.get(f"{horizon}min", {}).get(flow, 1.0)
+                weight = calibration_weight(
+                    cal_entry,
+                    hours=frame.hour.to_numpy(np.int64) if frame is not None else None,
+                    base=table[key] if table is not None else None,
+                )
                 correction = booster.predict(frame[model_features])
                 if table is not None:
                     # The booster predicts the correction around the per-key
@@ -275,13 +336,15 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                     raw = table[key] + weight * correction
                 else:
                     raw = weight * correction
-                correction = live_models.get((horizon, flow))
-                if correction is not None:
-                    # The correction sees the calendar forecast and the state of
-                    # the station as the snapshot reports it right now.
-                    serving_features(frame, stations)
-                    frame["calendar"] = raw
-                    raw = raw + correction.predict(frame[CORRECTION_FEATURES])
+            correction_model = live_models.get((horizon, flow))
+            if correction_model is not None:
+                # The correction sees the calendar forecast and the state of
+                # the station as the snapshot reports it right now.
+                serving_features(frame, stations)
+                frame["calendar"] = raw
+                raw = raw + correction_model["booster"].predict(
+                    frame[correction_model["features"]]
+                )
             predictions[flow] = raw
         issued = utc_now()
         rows = []
