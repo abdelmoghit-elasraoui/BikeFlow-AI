@@ -288,3 +288,122 @@ def test_median_offset_is_the_l1_optimum_per_key():
     median_base, _ = per_row_key_offset(frame, 30, "2026-01-07", "departures", "median")
     assert median_base[0] == 1.0
     assert mean_base[0] > median_base[0]
+
+
+def _dashboard_app(tiny_dataset, tmp_path, remove_model=None):
+    from fastapi.testclient import TestClient
+
+    from bikeflow.api import create_app
+
+    models_root = tmp_path / "models"
+    run_training(tiny_dataset, models_root, "vdash", months=("tiny",))
+    models = models_root / "vdash"
+    if remove_model:
+        (models / remove_model).unlink()
+    data_dir = tmp_path / "data"
+    now = pd.Timestamp.now(tz="UTC")
+    station_a = {
+        "station_id": "a",
+        "num_bikes_available": 3,
+        "num_docks_available": 20,
+        "is_installed": 1,
+        "is_renting": 1,
+        "is_returning": 1,
+        "last_reported": int(now.timestamp()),
+    }
+    station_b = {**station_a, "station_id": "b", "num_bikes_available": 0, "num_docks_available": 0}
+    information = [
+        {"station_id": "a", "capacity": 25, "lat": 40.71, "lon": -74.0, "name": "Alpha"},
+        {"station_id": "b", "capacity": 20, "lat": 40.72, "lon": -73.99, "name": "Beta"},
+    ]
+    _write_snapshot(data_dir, "poll1", [station_a, station_b], now, information=information)
+    client = TestClient(create_app(models, data_dir))
+    return client, data_dir, now
+
+
+def test_map_and_station_detail_expose_states_and_suggestions(tiny_dataset, tmp_path):
+    client, _, _ = _dashboard_app(tiny_dataset, tmp_path)
+    health = client.get("/health").json()
+    assert health["status"] == "ok" and health["model_fallback"] is False
+    assert health["storage"] == "sqlite"
+
+    mapped = client.get("/map?horizon=30").json()
+    assert mapped["horizon_min"] == 30
+    assert mapped["snapshot"]["poll_id"] == "poll1"
+    # Station b has no usable bikes or docks, so only the eligible station is mapped.
+    assert [row["station_id"] for row in mapped["stations"]] == ["a"]
+    row = mapped["stations"][0]
+    assert row["latitude"] == 40.71 and row["name"] == "Alpha"
+    assert isinstance(row["suggested_bikes"], int)
+    assert row["state"] in {"normal", "warning", "critical", "unavailable"}
+
+    detail = client.get("/stations/a").json()
+    assert detail["station"]["capacity"] == 25
+    assert detail["station"]["name"] == "Alpha"
+    assert set(detail["forecasts"]) == {"30", "60"}
+    assert detail["forecasts"]["30"]["model_version"] == "vdash"
+    assert detail["forecasts"]["60"]["issued_at"]
+    assert client.get("/stations/missing").status_code == 404
+
+
+def test_history_reads_archived_polls_and_replay_returns_recorded_predictions(
+    tiny_dataset, tmp_path
+):
+    client, data_dir, now = _dashboard_app(tiny_dataset, tmp_path)
+    # A second archived snapshot five minutes earlier so history has a series.
+    earlier = now - pd.Timedelta(minutes=5)
+    station = {
+        "station_id": "a",
+        "num_bikes_available": 7,
+        "num_docks_available": 16,
+        "is_installed": 1,
+        "is_renting": 1,
+        "is_returning": 1,
+        "last_reported": int(earlier.timestamp()),
+    }
+    _write_snapshot(data_dir, "poll0", [station], earlier)
+
+    history = client.get("/stations/a/history?minutes=60").json()
+    assert history["points"] and len(history["points"]) >= 1
+    assert all({"retrieved_at", "bikes", "docks"} <= set(point) for point in history["points"])
+    assert history["poll_id"] == "poll1"
+
+    assert client.get("/map?horizon=30").status_code == 200  # logs predictions for poll1
+    moments = client.get("/replay").json()["moments"]
+    assert any(moment["poll_id"] == "poll1" for moment in moments)
+    replay = client.get("/replay/poll1?horizon=30").json()
+    assert replay["replay"] is True
+    assert replay["snapshot"]["poll_id"] == "poll1"
+    recorded = [row for row in replay["stations"] if row["station_id"] == "a"][0]
+    assert recorded["recommendation"] in {"add_bikes", "remove_bikes", "monitor"}
+    assert recorded["forecast_departures"] is not None
+    assert recorded["issued_at"] and recorded["state"]
+    assert client.get("/replay/unknown").status_code == 404
+
+
+def test_missing_booster_serves_the_baseline_as_a_fallback(tiny_dataset, tmp_path):
+    client, _, _ = _dashboard_app(tiny_dataset, tmp_path, remove_model="30min_departures.txt")
+    assert client.get("/health").json()["model_fallback"] is True
+    forecast = client.get("/forecasts/a?horizon=30")
+    assert forecast.status_code == 200, forecast.text
+    assert forecast.json()["model_fallback"] is True
+    assert forecast.json()["forecast_departures"] >= 0
+
+
+def test_dashboard_static_files_are_served_when_built(tiny_dataset, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from bikeflow.api import create_app
+
+    models_root = tmp_path / "models"
+    run_training(tiny_dataset, models_root, "vstatic", months=("tiny",))
+    models = models_root / "vstatic"
+    data_dir = tmp_path / "data"
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html><body>BikeFlow dashboard</body></html>")
+    client = TestClient(create_app(models, data_dir, dashboard_dir=dist))
+    assert "BikeFlow dashboard" in client.get("/dashboard/").text
+    redirect = client.get("/", follow_redirects=False)
+    assert redirect.status_code in (302, 307)
+    assert redirect.headers["location"] == "/dashboard/"
