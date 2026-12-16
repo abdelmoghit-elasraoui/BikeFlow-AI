@@ -9,8 +9,9 @@ measured load is small.
 
 ```
 /srv/bikeflow/            code, venv, SQLite, models
-/srv/bikeflow/data/raw/gbfs -> /data/gbfs   (symlink)
-/data/gbfs/               raw snapshots (100GB disk)
+/srv/bikeflow/data/raw/gbfs -> /data/bikeflow_raw/gbfs   (symlink)
+/data/bikeflow_raw/gbfs/  live raw snapshots (100GB disk)
+/data/gbfs/               pre-merge archive, 16 Oct-12 Nov (3.8GB, kept)
 /data/sidace_harvester/   separate harvested document set
 ```
 
@@ -20,6 +21,15 @@ raw snapshots go to the HDD. The HDD is mounted by UUID in `/etc/fstab`:
 ```
 /dev/vdb /data ext4 defaults,noatime 0 2
 ```
+
+## Disk move (16 December 2026)
+
+The collector had been writing the raw archive to `/srv` (the 19 GB root disk),
+which reached 93% with 1.5 GB free, about five days of growth. The archive
+(68,249 files, 14 GB) was copied to `/data/bikeflow_raw/gbfs`, verified by file
+count, total bytes and a full checksum comparison, and the old path was
+replaced by a symlink. All 68,249 files were preserved; nothing was deleted.
+Root is back to 20% used. The pre-merge `/data/gbfs` copy was left untouched.
 
 ## Services
 
@@ -94,8 +104,8 @@ curl -s localhost:8000/freshness | python3 -m json.tool
 No automatic deletion. All raw snapshots are kept so the history is complete for
 later model evaluation and retraining.
 
-Growth is about 300MB per day (~9GB per month), against 82GB free on the
-100GB disk. Three months of collection needs roughly 27GB, leaving room for the
+Growth is about 300MB per day (~9GB per month), against 67GB free on the
+100GB disk after the 16 December move. Three months of collection needs roughly 27GB, leaving room for the
 9.2GB `sidace_harvester` set and snapshots. Watch `df -h /data` monthly.
 
 ## Migration notes (12 November 2026, London → Sydney)

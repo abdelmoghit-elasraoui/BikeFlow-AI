@@ -509,6 +509,11 @@ data/observations.sqlite            18 MB: polls, errors, predictions
 - **systemd services:** `bikeflow-collector` (poll every 60 s, restart on
   failure), `bikeflow-api` (`serve --version v5`, `127.0.0.1:8000`, restart on
   failure), `bikeflow-weather.timer` (live forecast archive every 30 min).
+- **Storage move (16 December 2026):** the live raw archive (68,249 files,
+  14 GB) was moved from the 19 GB root disk to `/data/bikeflow_raw/gbfs` and
+  symlinked at `/srv/bikeflow/data/raw/gbfs`, after root reached 93% full.
+  Counts, bytes and checksums were verified before the swap; all files
+  preserved, `/data/gbfs` and everything else left untouched.
 - **Access:** `ssh bikeflow`, tunnel `ssh -f -N -L 8000:127.0.0.1:8000 bikeflow`.
 - **Retired:** old Windows host and London host; their raw archives were moved
   to the second disk and merged.

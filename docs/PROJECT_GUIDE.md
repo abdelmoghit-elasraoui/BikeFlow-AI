@@ -926,8 +926,9 @@ resolved. Commit hashes refer to the `main` branch.
 
 ### 11.4 Current status (19 November 2026)
 
-- Collector: active on the Sydney host, one poll per minute, 29,544 raw
-  snapshots (5.8GB) from 16 October, 2,519 live stations.
+- Collector: active on the Sydney host, one poll per minute, 68,249 raw
+  snapshots (14GB, on `/data/bikeflow_raw/gbfs` via symlink) from 16 October,
+  2,520 live stations.
 - API: active, snapshot age under 60s, model `v2`.
 - Database: 18MB (polls, errors, predictions). 29,412 of 29,437 indexed polls
   resolve to a raw file; 112 are truncated (issue 29).
