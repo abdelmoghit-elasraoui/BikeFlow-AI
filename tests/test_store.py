@@ -123,6 +123,7 @@ def test_replay_moments_group_by_poll_and_include_horizons(store):
     assert moments[0]["poll_id"] == "p1"
     assert moments[0]["predictions"] == 3
     assert moments[0]["horizons"] == [30, 60]
+    assert moments[0]["by_horizon"] == {"30": 2, "60": 1}
     rows = store.predictions_for_poll("p1", 30)
     assert len(rows) == 2
 

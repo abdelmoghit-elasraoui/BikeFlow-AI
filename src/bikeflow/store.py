@@ -339,16 +339,18 @@ class Store:
         if not moments:
             return []
         placeholders = ",".join("?" * len(moments))
-        horizons = self._rows(
-            f"SELECT DISTINCT snapshot_poll_id, horizon_min FROM predictions "
-            f"WHERE snapshot_poll_id IN ({placeholders})",
+        counts = self._rows(
+            f"SELECT snapshot_poll_id, horizon_min, COUNT(*) AS n FROM predictions "
+            f"WHERE snapshot_poll_id IN ({placeholders}) GROUP BY snapshot_poll_id, horizon_min",
             tuple(moment["poll_id"] for moment in moments),
         )
         by_poll = {}
-        for row in horizons:
-            by_poll.setdefault(row["snapshot_poll_id"], []).append(int(row["horizon_min"]))
+        for row in counts:
+            by_poll.setdefault(row["snapshot_poll_id"], {})[int(row["horizon_min"])] = int(row["n"])
         for moment in moments:
-            moment["horizons"] = sorted(by_poll.get(moment["poll_id"], []))
+            per_horizon = by_poll.get(moment["poll_id"], {})
+            moment["by_horizon"] = {str(horizon): n for horizon, n in sorted(per_horizon.items())}
+            moment["horizons"] = sorted(per_horizon)
         return moments
 
     def prune_predictions(self, days=None, now=None):

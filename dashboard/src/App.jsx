@@ -7,17 +7,20 @@ import StationDetail from './components/StationDetail.jsx'
 const REFRESH_MS = 60000
 
 export default function App() {
-  const [mode, setMode] = useState('live')
-  const [horizon, setHorizon] = useState(30)
+  const initial = new URLSearchParams(window.location.search)
+  const [mode, setMode] = useState(initial.get('mode') === 'replay' ? 'replay' : 'live')
+  const [horizon, setHorizon] = useState(initial.get('horizon') === '60' ? 60 : 30)
   const [health, setHealth] = useState(null)
   const [freshness, setFreshness] = useState(null)
   const [liveMap, setLiveMap] = useState(null)
   const [replayMoments, setReplayMoments] = useState([])
-  const [replayPoll, setReplayPoll] = useState(null)
+  const [replayPoll, setReplayPoll] = useState(() => new URLSearchParams(window.location.search).get('poll') || null)
   const [replayData, setReplayData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [selectedId, setSelectedId] = useState(null)
+  const [selectedId, setSelectedId] = useState(
+    () => new URLSearchParams(window.location.search).get('station') || null,
+  )
   const [detail, setDetail] = useState(null)
   const [history, setHistory] = useState(null)
   const [lastUpdated, setLastUpdated] = useState(null)
@@ -54,14 +57,17 @@ export default function App() {
             setReplayData(null)
             return
           }
+          // Prefer a recorded moment that actually covers the selected horizon
+          // (a moment can carry a single stray prediction for the other one).
+          const withHorizon = moments.filter(
+            (moment) => ((moment.by_horizon || {})[String(horizon)] || 0) >= 50,
+          )
+          const pool = withHorizon.length ? withHorizon : moments
           const chosen =
-            replayPoll && moments.some((moment) => moment.poll_id === replayPoll)
+            replayPoll && pool.some((moment) => moment.poll_id === replayPoll)
               ? replayPoll
-              : moments[0].poll_id
-          if (!replayPoll) {
-            setReplayPoll(chosen)
-            return
-          }
+              : pool[0].poll_id
+          if (chosen !== replayPoll) setReplayPoll(chosen)
           const [r30, r60] = await Promise.all([api.replay(chosen, 30), api.replay(chosen, 60)])
           if (!active) return
           setReplayData({ 30: r30, 60: r60 })
@@ -162,6 +168,18 @@ export default function App() {
   )
   const handleSelect = useCallback((stationId) => setSelectedId(stationId), [])
 
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (selectedId) url.searchParams.set('station', selectedId)
+    else url.searchParams.delete('station')
+    if (mode === 'replay') url.searchParams.set('mode', 'replay')
+    else url.searchParams.delete('mode')
+    url.searchParams.set('horizon', String(horizon))
+    if (replayPoll) url.searchParams.set('poll', replayPoll)
+    else url.searchParams.delete('poll')
+    window.history.replaceState(null, '', url)
+  }, [selectedId, mode, horizon, replayPoll])
+
   return (
     <div className="app">
       <header className="app-header">
@@ -207,7 +225,8 @@ export default function App() {
             <select value={replayPoll || ''} onChange={(event) => setReplayPoll(event.target.value)}>
               {replayMoments.map((moment) => (
                 <option key={moment.poll_id} value={moment.poll_id}>
-                  {formatLocal(moment.retrieved_at)} · {moment.predictions} predictions · {moment.model_version}
+                  {formatLocal(moment.retrieved_at)} · {moment.predictions} predictions ·{' '}
+                  {(moment.horizons || []).join('/')}m · {moment.model_version}
                 </option>
               ))}
             </select>
@@ -254,13 +273,13 @@ export default function App() {
           )}
         </section>
         <div className="side-column">
-          <QueuePanel stations={stations} selectedId={selectedId} onSelect={handleSelect} horizon={horizon} />
           <StationDetail
             detail={detail}
             history={history}
             replay={mode === 'replay'}
             activeHorizon={horizon}
           />
+          <QueuePanel stations={stations} selectedId={selectedId} onSelect={handleSelect} horizon={horizon} />
         </div>
       </main>
     </div>
