@@ -1,6 +1,6 @@
 # BikeFlow AI — the road so far
 
-_State as of 16 December 2026. The code through `v5` is on `main` at `c16e03f`; this document is the next commit._
+_State as of 16 December 2026, after Sprint 2 was merged into `main`._
 
 A complete record of what was built, measured, deployed and learned from the
 first session to the current `v5` deployment. It is a narrative companion to the
@@ -110,7 +110,7 @@ credible 60-minute gain and proved the underfitting diagnosis.
 | 20 Nov 2026 | Sprint 2 — feature architecture | `v4` declarative feature groups, holidays, station context, extended weather, median offset, shrinkage; `v5` capacity check; PR #23 merged; `v5` deployed |
 | 16 Dec 2026 | Sprint 2 completed | PostgreSQL behind `store.py` (SQLite fallback) with retention and prediction dedup; React dashboard served at `/dashboard/` with map, queue, station detail and replay; raw archive moved to `/data/bikeflow_raw/gbfs` after root hit 93%; all ten Sprint 2 cards Done; this document |
 
-Git history: 61 commits on `main` before this document. Issue and PR workflow introduced at the
+Git history: 70+ commits on `main`. Issue and PR workflow introduced at the
 coach's request: Sprint 1 cards converted to issues #3–#20, #21 for the
 13-month retrain, PR #22 (v2), PR #23 (v4 architecture).
 
@@ -189,7 +189,7 @@ instead of ~8 — the central reason the `v2` margin looked smaller than `v1`.
 - The source payload is preserved with retrieval time, feed time, TTL and
   station reporting time. Failures go to `errors`; they are never recorded as
   observations.
-- **Current archive (16 Dec 2026):** 68,238 raw files, 14 GB, 68,151 indexed
+- **Current archive (16 Dec 2026):** 68,282 raw files, 14 GB, 68,195 indexed
   polls from 16 October 2026, 2,520 live stations, snapshot age < 60 s.
 - **Outage record:** the Windows host disk filled on 24 October 2026 and
   collection stopped until 4 November. Files from the tail of 24 October are
@@ -446,8 +446,49 @@ Serving logic:
 - **Prediction log** — every forecast and queue row is written to `predictions`
   before its target window with issue time, target window, horizon, station,
   model version, snapshot poll id, flows, warning score, recommendation.
-- Snapshot cache is 30 s; per-request SQLite connections; stale snapshots are
+  Snapshot-level dedup updates a repeated call for the same snapshot; `/map`
+  and `/queue` log once per target window and horizon, so a 60-second dashboard
+  poll cannot grow the table without bound. Rows older than 30 days are
+  pruned by the API at startup and by `bikeflow-prune.timer`; raw snapshots are
+  never pruned.
+- **Fallback** — if a booster is missing, the per-key offset table (the
+  historical baseline) serves that flow and every response reports
+  `model_fallback: true`; `/health` exposes it too and the dashboard shows a
+  banner.
+- **Storage** — `Store` in `store.py` uses PostgreSQL when
+  `BIKEFLOW_DATABASE_URL` is set, otherwise SQLite in the data directory. Both
+  run the same schema and queries. Tables: `polls`, `errors`, `predictions`;
+  evaluation records are the Sprint 3 addition.
+- Snapshot cache is 30 s; per-request store connections; stale snapshots are
   flagged rather than silently served.
+
+### Dashboard and replay (Sprint 2)
+
+- **Open it:** `ssh -f -N -L 8000:127.0.0.1:8000 bikeflow`, then
+  `http://localhost:8000/dashboard/` (`/` redirects there). The API binds to
+  `127.0.0.1` on the VPS and is not publicly exposed.
+- **Live view** — Leaflet map of every eligible station coloured normal (green),
+  warning (amber), critical (red, add/remove with warning ≥ 1.5) or unavailable
+  (grey); OSM tiles; click a station on the map or in the ranked queue. The
+  queue shows recommendation and suggested quantity (`+3 bikes`, `−2 bikes`).
+  The detail panel shows current bikes/docks/capacity, both 30/60-minute
+  forecasts (departures, arrivals, expected state, warning score, suggestion),
+  model version and issued/target timestamps, assumptions, and a 60-minute
+  availability sparkline read from the raw snapshots. Trip-derived per-station
+  arrival/departure history is explicitly noted as unavailable in this
+  deployment.
+- **Replay view** — the Live/Replay toggle lists recorded moments (polls with a
+  prediction log; prefers moments that cover the selected horizon). The banner
+  states snapshot time, prediction issue time, target window and model, and
+  reads `RECORDED REPLAY … Not live data.` Map, queue, detail and history all
+  come from the archived snapshot and the recorded predictions.
+- **Edge states** — loading placeholder, unavailable/error banner with Retry,
+  stale-snapshot banner (age > 600 s), fallback-model banner, and `unknown`
+  stations in replay for stations without a recorded prediction.
+- **Deep links** — `?station=…&horizon=30|60&mode=replay&poll=…`.
+- **Build** — `cd dashboard && npm install && npm run build`; FastAPI mounts
+  `dashboard/dist` at `/dashboard/`. Source and lockfile are committed; the
+  built bundle is deployed with rsync.
 
 ---
 
@@ -458,7 +499,7 @@ Serving logic:
 | Module | Responsibility |
 | --- | --- |
 | `src/bikeflow/gbfs.py` | discovery, HTTPS fetch, URL resolution |
-| `src/bikeflow/collector.py` | 60 s poll loop, raw snapshots, SQLite index, coverage |
+| `src/bikeflow/collector.py` | 60 s poll loop, raw snapshots, store index, coverage |
 | `src/bikeflow/trips.py` | monthly ZIP schema audit, SHA-256, row counts |
 | `src/bikeflow/session2.py` | station mapping use, UTC windows, 30/60-min targets, eligibility, baseline v0 |
 | `src/bikeflow/features.py` | named feature groups (`calendar`, `weather`, `holiday`, `station`), one `build()` |
@@ -531,9 +572,10 @@ data/observations.sqlite            18 MB: polls, errors, predictions
 - **Access:** `ssh bikeflow`, tunnel `ssh -f -N -L 8000:127.0.0.1:8000 bikeflow`.
 - **Retired:** old Windows host and London host; their raw archives were moved
   to the second disk and merged.
-- **Live numbers (16 Dec 2026):** 68,151 polls, 68,238 raw files (14 GB), 68,375
-  predictions, 2,520 stations, snapshot age 59 s, `stale: false`, `/health` →
-  `v5`.
+- **Live numbers (16 Dec 2026 check):** 68,195 polls, 68,282 raw files (14 GB),
+  46,486 predictions in PostgreSQL after retention and the target-window guard,
+  128 errors, 2,520 stations, snapshot age under 60 s, `stale: false`,
+  `/health` → `v5`, `storage: postgres`, `model_fallback: false`.
 
 ---
 
@@ -546,7 +588,9 @@ data/observations.sqlite            18 MB: polls, errors, predictions
   PR #22 (`v2`, merged 19 Nov) and PR #23 (`v4` architecture, merged 20 Nov).
   Issue #21 tracks the 13-month retrain follow-ups and is closed.
 - **Lint and tests.** `ruff check src tests`, `ruff format --check src tests`,
-  `pytest -q`. **41 tests pass** (16 at Session 4, 24 at v2, 32 at v3, 41 now).
+  `pytest -q`. **52 tests pass** (5 PostgreSQL-parametrized cases are skipped
+  unless `BIKEFLOW_TEST_DATABASE_URL` points at a test database; 16 at Session
+  4, 24 at v2, 32 at v3, 41 at v5, 52 after Sprint 2).
 - **Active logging.** Every long-running stage prints timestamped UTC progress
   with elapsed seconds — stage boundaries, chunked loops, per-model steps — and
   flushes each line. Rule in `AGENTS.md`; helper in `progress.py`.
@@ -588,7 +632,18 @@ Peak RSS: 2.9 GB (`v2`, 6 features), 3.8 GB (`v3`, 16 features), 4.8 GB (`v4`,
   undercount and the validation would be circular.
 - **Promotion gate in the artifact.** `live_metrics.json` carries `enabled`;
   serving reads it. A losing candidate never reaches production.
-- **No retention job on raw snapshots.**
+- **No retention job on raw snapshots.** Prediction rows have a 30-day retention
+  rule; raw snapshots and poll metadata do not.
+- **PostgreSQL behind one interface.** `BIKEFLOW_DATABASE_URL` switches backend;
+  SQLite remains the local default and the fallback.
+- **Second baseline not added.** A saturated per-key Poisson model has its MLE
+  at the per-key mean — exactly baseline v0 — so it would not add information;
+  the L1/median analysis is the informative comparison. Card resolved with this
+  rationale.
+- **Bulk prediction logging is window-bounded.** `/map` and `/queue` log once per
+  (target window, horizon, model); later calls in the same window serve without
+  logging. Without this, the 60-second dashboard poll would log ~2,460 rows per
+  minute (~3.5M/day).
 
 ---
 
@@ -618,8 +673,10 @@ instructive ones:
 
 ## 11. Tests and verification
 
-- **41 tests** across data foundation, session 2 targets, feature groups,
-  weather, the live correction, model training, and the API contract.
+- **52 tests** across data foundation, session 2 targets, feature groups,
+  weather, the live correction, model training, storage (SQLite and PostgreSQL),
+  the API contract and the dashboard APIs (map, detail, history, replay,
+  fallback, static mount).
 - Coverage highlights: calendar-only features and train-only station encoding;
   the weather join by containing hour, missing hours, cache hits, month
   boundaries and the live archive; holiday flags (Thanksgiving, observed 4 July);
@@ -642,6 +699,7 @@ instructive ones:
 | --- | --- |
 | `reports/first-session/REPORT.md` | Session 1: repository, collection check, February trip audit, mapping, diagnostic table |
 | `reports/session-4/REPORT.md` | Host migration, 11.2 GB → 18 MB storage fix, systemd, retention decision |
+| `reports/session-7/REPORT.md` | Sprint 2: PostgreSQL behind the storage abstraction, retention/dedup, dashboard, replay, verification |
 | `reports/sprint1/REPORT.md` | `v1` models vs baseline, API, duplicate ride check, limitations |
 | `reports/sprint2/REPORT.md` | 13-month retrain, the L2/L1 diagnosis, weather, feature groups, calibration, capacity, live correction, slices, bugs, data recovery |
 | `reports/sprint1/model_vs_baseline.json` | `v1` metrics |
@@ -652,7 +710,7 @@ instructive ones:
 | `reports/session-6/AUDIT_CARD.md` | live audit script |
 | `docs/PROJECT_GUIDE.md` | architecture, data rules, feature groups, results, issue register, timeline, status |
 | `docs/eligibility.md` | eligibility rules for snapshots, targets and the queue |
-| `ops/ubuntu-host.md` | Ubuntu host runbook: systemd units, tunnel, weather timer |
+| `ops/ubuntu-host.md` | Ubuntu host runbook: systemd units, PostgreSQL, retention, dashboard, tunnel, weather timer |
 | `PLAN.md` | session/sprint plan with recorded scope changes |
 | `README.md` | install, commands, endpoints, data notes |
 | `data/models/v1..v5/` | model artifacts and metrics (local) |
