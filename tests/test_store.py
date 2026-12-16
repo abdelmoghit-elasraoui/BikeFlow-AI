@@ -76,6 +76,30 @@ def test_polls_errors_and_latest(store):
     assert store.errors()[0]["message"] == "boom"
 
 
+def test_tiny_prediction_values_round_trip(store):
+    # Near-zero risk scores and forecast flows are valid; float4 ("real")
+    # underflowed on PostgreSQL and turned /map and /queue into HTTP 500.
+    store.insert_poll(poll("p1"))
+    tiny = (1e-300, 1e-200, 1e-320, "monitor")
+    store.record_predictions(
+        [
+            (
+                "2026-12-16T08:00:01+00:00",
+                "2026-12-16T08:30:00+00:00",
+                30,
+                "a",
+                "v5",
+                "p1",
+                *tiny,
+            )
+        ]
+    )
+    row = store.recent_predictions(limit=1)[0]
+    assert row["departures"] == pytest.approx(1e-300, rel=1e-12)
+    assert row["arrivals"] == pytest.approx(1e-200, rel=1e-12)
+    assert row["warning_score"] == pytest.approx(1e-320, rel=1e-12)
+
+
 def test_repeated_predictions_for_one_snapshot_update_instead_of_duplicating(store):
     store.insert_poll(poll("p1"))
     store.record_predictions([prediction("p1", station="a", dep=1.0)])
