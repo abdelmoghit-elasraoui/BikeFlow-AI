@@ -91,6 +91,8 @@ def test_repeated_predictions_for_one_snapshot_update_instead_of_duplicating(sto
     assert store.count_predictions() == 2
     rows = store.recent_predictions(10)
     assert {row["snapshot_poll_id"] for row in rows} == {"p1", "p2"}
+    assert store.window_logged("2026-12-16T08:30:00+00:00", 30, "v5") is True
+    assert store.window_logged("2026-12-16T09:00:00+00:00", 30, "v5") is False
 
 
 def test_pruning_drops_old_predictions_only(store):
@@ -123,6 +125,7 @@ def test_replay_moments_group_by_poll_and_include_horizons(store):
     assert moments[0]["poll_id"] == "p1"
     assert moments[0]["predictions"] == 3
     assert moments[0]["horizons"] == [30, 60]
+    assert moments[0]["by_horizon"] == {"30": 2, "60": 1}
     rows = store.predictions_for_poll("p1", 30)
     assert len(rows) == 2
 

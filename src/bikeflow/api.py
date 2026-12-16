@@ -10,6 +10,8 @@ and sharing one connection across FastAPI's worker threads caused read hangs.
 
 import gzip
 import json
+import math
+import os
 import threading
 import time
 from pathlib import Path
@@ -18,6 +20,8 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from .features import build as build_feature_groups
 from .gbfs import utc_now
@@ -84,17 +88,47 @@ def latest_snapshot(store, data_dir, cache=None):
 
 
 def load_models(models_dir):
+    """Load the four boosters; a missing file is a fallback, not a crash.
+
+    The per-key offset table alone is the historical baseline, so serving can
+    fall back to it and label the response as a fallback model.
+    """
     models = {}
     for horizon in (30, 60):
         for flow in ("departures", "arrivals"):
             path = Path(models_dir) / f"{horizon}min_{flow}.txt"
-            if not path.exists():
-                raise FileNotFoundError(f"Missing model artifact {path}")
-            models[(horizon, flow)] = lgb.Booster(model_file=str(path))
+            models[(horizon, flow)] = lgb.Booster(model_file=str(path)) if path.exists() else None
     return models
 
 
-def create_app(models_dir, data_dir, store_url=None):
+def _eligible(row):
+    return (
+        all(row.get(k) for k in ("is_installed", "is_renting", "is_returning"))
+        and (row.get("num_bikes_available", 0) + row.get("num_docks_available", 0)) > 0
+    )
+
+
+def suggested_bikes(shortage, overflow, recommendation):
+    """Bikes to add (positive) or remove (negative); 0 for monitor/unavailable."""
+    if recommendation == "add_bikes":
+        return int(math.ceil(shortage - 1e-9))
+    if recommendation == "remove_bikes":
+        return -int(math.ceil(overflow - 1e-9))
+    return 0
+
+
+def warning_state(warning, recommendation):
+    """Map the priority heuristic to the dashboard's four states."""
+    if recommendation == "unavailable":
+        return "unavailable"
+    if recommendation in ("add_bikes", "remove_bikes") and warning >= 1.5:
+        return "critical"
+    if warning > 0.1:
+        return "warning"
+    return "normal"
+
+
+def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
     models_dir = Path(models_dir)
     data_dir = Path(data_dir)
     store = Store.from_data_dir(data_dir, store_url)
@@ -149,8 +183,21 @@ def create_app(models_dir, data_dir, store_url=None):
                 if path.exists():
                     live_models[(horizon, flow)] = lgb.Booster(model_file=str(path))
     cache = {}
+    raw_cache = {}
+    history_cache = {}
 
-    def score_batch(station_ids, horizon, snapshot, stations):
+    def cached_states(poll):
+        """Station state for a poll file, cached for replay and history reads."""
+        entry = raw_cache.get(poll["id"])
+        if entry and time.time() - entry[0] < 300:
+            return entry[1]
+        _, states = _read_poll(data_dir, poll)
+        if len(raw_cache) > 240:
+            raw_cache.pop(next(iter(raw_cache)))
+        raw_cache[poll["id"]] = (time.time(), states)
+        return states
+
+    def score_batch(station_ids, horizon, snapshot, stations, log=True):
         """Batch-predict and persist. Returns one dict per station id."""
         now = pd.Timestamp.now(tz="UTC")
         # Next full window boundary: 11:02 -> 11:30 for 30 min, 12:00 for 60 min.
@@ -169,34 +216,42 @@ def create_app(models_dir, data_dir, store_url=None):
             weather = load_live(data_dir / "weather")
         frame = build_feature_groups(frame, feature_groups, weather=weather, context=context_frame)
         predictions = {}
+        used_fallback = False
+        slot = (
+            frame.minute_slot.to_numpy(np.int64) // 30
+            if horizon == 30
+            else frame.hour.to_numpy(np.int64)
+        )
+        key = (
+            frame.station_code.to_numpy(np.int64) * 336
+            + frame.weekday.to_numpy(np.int64) * 48
+            + slot
+        )
         for flow in ("departures", "arrivals"):
-            correction = models[(horizon, flow)].predict(frame[model_features])
+            booster = models[(horizon, flow)]
             # Shrinkage is fitted on validation; 1.0 reproduces the raw model.
             weight = calibration.get(f"{horizon}min", {}).get(flow, 1.0)
             table = base_tables.get((horizon, flow))
-            if table is not None:
-                # The booster predicts the correction around the per-key
-                # offset, so the level has to be added back here.
-                slot = (
-                    frame.minute_slot.to_numpy(np.int64) // 30
-                    if horizon == 30
-                    else frame.hour.to_numpy(np.int64)
-                )
-                key = (
-                    frame.station_code.to_numpy(np.int64) * 336
-                    + frame.weekday.to_numpy(np.int64) * 48
-                    + slot
-                )
-                raw = table[key] + weight * correction
+            if booster is None:
+                if table is None:
+                    raise HTTPException(503, f"No {flow} model or baseline table available")
+                raw = table[key].astype(np.float64)
+                used_fallback = True
             else:
-                raw = weight * correction
-            correction = live_models.get((horizon, flow))
-            if correction is not None:
-                # The correction sees the calendar forecast and the state of
-                # the station as the snapshot reports it right now.
-                serving_features(frame, stations)
-                frame["calendar"] = raw
-                raw = raw + correction.predict(frame[CORRECTION_FEATURES])
+                correction = booster.predict(frame[model_features])
+                if table is not None:
+                    # The booster predicts the correction around the per-key
+                    # offset, so the level has to be added back here.
+                    raw = table[key] + weight * correction
+                else:
+                    raw = weight * correction
+                correction = live_models.get((horizon, flow))
+                if correction is not None:
+                    # The correction sees the calendar forecast and the state of
+                    # the station as the snapshot reports it right now.
+                    serving_features(frame, stations)
+                    frame["calendar"] = raw
+                    raw = raw + correction.predict(frame[CORRECTION_FEATURES])
             predictions[flow] = raw
         issued = utc_now()
         rows = []
@@ -225,6 +280,7 @@ def create_app(models_dir, data_dir, store_url=None):
                 recommendation = "unavailable"
             else:
                 recommendation = "monitor"
+            suggested = suggested_bikes(shortage, overflow, recommendation)
             rows.append(
                 (
                     issued,
@@ -258,10 +314,18 @@ def create_app(models_dir, data_dir, store_url=None):
                     "estimated_bikes_after": round(net, 2),
                     "warning_score": warning,
                     "recommendation": recommendation,
+                    "suggested_bikes": suggested,
+                    "state": warning_state(warning, recommendation),
+                    "model_fallback": used_fallback,
+                    "name": state.get("name"),
+                    "latitude": state.get("latitude"),
+                    "longitude": state.get("longitude"),
+                    "capacity": state.get("capacity"),
                 }
             )
-        with _state_lock:
-            store.record_predictions(rows)
+        if log:
+            with _state_lock:
+                store.record_predictions(rows)
         return results
 
     def issue_forecast(station_id, horizon):
@@ -280,6 +344,8 @@ def create_app(models_dir, data_dir, store_url=None):
             "model_version": metadata["version"],
             "dataset_hash": metadata["dataset_hash"],
             "has_snapshot": snapshot is not None,
+            "model_fallback": any(model is None for model in models.values()),
+            "storage": store.backend,
         }
 
     @app.get("/freshness")
@@ -309,6 +375,10 @@ def create_app(models_dir, data_dir, store_url=None):
                     "docks": row.get("num_docks_available"),
                     "disabled": row.get("num_bikes_disabled", 0) + row.get("num_docks_disabled", 0),
                     "last_reported": row.get("last_reported"),
+                    "name": row.get("name"),
+                    "latitude": row.get("latitude"),
+                    "longitude": row.get("longitude"),
+                    "capacity": row.get("capacity"),
                 }
             )
         return {"snapshot": snapshot, "count": len(result), "stations": result}
@@ -318,27 +388,220 @@ def create_app(models_dir, data_dir, store_url=None):
         horizon = 30 if horizon < 45 else 60
         return issue_forecast(station_id, horizon)
 
+    def eligible_ids(rows):
+        return [station_id for station_id, row in rows.items() if _eligible(row)]
+
+    def station_overview(station_id, row):
+        return {
+            "station_id": station_id,
+            "name": row.get("name"),
+            "latitude": row.get("latitude"),
+            "longitude": row.get("longitude"),
+            "capacity": row.get("capacity"),
+            "bikes": row.get("num_bikes_available", 0),
+            "docks": row.get("num_docks_available", 0),
+            "disabled_bikes": row.get("num_bikes_disabled", 0),
+            "disabled_docks": row.get("num_docks_disabled", 0),
+            "is_renting": bool(row.get("is_renting")),
+            "is_returning": bool(row.get("is_returning")),
+            "last_reported": row.get("last_reported"),
+        }
+
     @app.get("/queue")
     def queue(horizon: int = Query(30, ge=30, le=60), limit: int = Query(20, ge=1, le=100)):
         horizon = 30 if horizon < 45 else 60
         snapshot, rows = latest_snapshot(store, data_dir, cache)
         if snapshot is None:
             raise HTTPException(503, "No snapshots")
-        candidates = [
-            station_id
-            for station_id, row in rows.items()
-            if all(row.get(k) for k in ("is_installed", "is_renting", "is_returning"))
-            and (row.get("num_bikes_available", 0) + row.get("num_docks_available", 0)) > 0
-        ]
+        candidates = eligible_ids(rows)
         if not candidates:
             raise HTTPException(503, "No eligible stations in latest snapshot")
-        scored = score_batch(candidates, horizon, snapshot, rows)
+        target = pd.Timestamp.now(tz="UTC").ceil(f"{horizon}min").isoformat()
+        log = not store.window_logged(target, horizon, metadata["version"])
+        scored = score_batch(candidates, horizon, snapshot, rows, log=log)
         scored.sort(key=lambda item: item["warning_score"], reverse=True)
-        return {"snapshot": snapshot, "model_version": metadata["version"], "queue": scored[:limit]}
+        return {
+            "snapshot": snapshot,
+            "model_version": metadata["version"],
+            "model_fallback": any(item["model_fallback"] for item in scored),
+            "horizon_min": horizon,
+            "queue": scored[:limit],
+        }
+
+    @app.get("/map")
+    def map_view(horizon: int = Query(30, ge=30, le=60)):
+        """Every eligible station with its forecast, state and queue fields."""
+        horizon = 30 if horizon < 45 else 60
+        snapshot, rows = latest_snapshot(store, data_dir, cache)
+        if snapshot is None:
+            raise HTTPException(503, "No snapshots")
+        candidates = eligible_ids(rows)
+        if not candidates:
+            raise HTTPException(503, "No eligible stations in latest snapshot")
+        target = pd.Timestamp.now(tz="UTC").ceil(f"{horizon}min").isoformat()
+        log = not store.window_logged(target, horizon, metadata["version"])
+        scored = score_batch(candidates, horizon, snapshot, rows, log=log)
+        return {
+            "snapshot": snapshot,
+            "model_version": metadata["version"],
+            "model_fallback": any(item["model_fallback"] for item in scored),
+            "horizon_min": horizon,
+            "stations": scored,
+        }
+
+    @app.get("/stations/{station_id}/history")
+    def station_history(
+        station_id: str,
+        minutes: int = Query(60, ge=1, le=360),
+        poll_id: str | None = None,
+    ):
+        """Recent archived availability for one station, from the raw polls."""
+        end_poll = store.poll_by_id(poll_id) if poll_id else store.latest_poll()
+        if end_poll is None:
+            raise HTTPException(404 if poll_id else 503, "Snapshot not available")
+        cache_key = (station_id, end_poll["id"], minutes)
+        entry = history_cache.get(cache_key)
+        if entry and time.time() - entry[0] < 60:
+            return entry[1]
+        end = pd.Timestamp(end_poll["retrieved_at"])
+        start_iso = (end - pd.Timedelta(minutes=minutes)).isoformat()
+        points = []
+        for poll in store.polls_between(start_iso, end_poll["retrieved_at"]):
+            states = cached_states(poll)
+            if not states or station_id not in states:
+                continue
+            state = states[station_id]
+            points.append(
+                {
+                    "retrieved_at": poll["retrieved_at"],
+                    "bikes": state.get("num_bikes_available"),
+                    "docks": state.get("num_docks_available"),
+                }
+            )
+        payload = {
+            "station_id": station_id,
+            "poll_id": end_poll["id"],
+            "minutes": minutes,
+            "points": points,
+        }
+        history_cache[cache_key] = (time.time(), payload)
+        return payload
+
+    @app.get("/stations/{station_id}")
+    def station_detail(station_id: str):
+        snapshot, rows = latest_snapshot(store, data_dir, cache)
+        if snapshot is None:
+            raise HTTPException(503, "No snapshots")
+        if station_id not in rows:
+            raise HTTPException(404, "Unknown station id. Get valid ids from /stations.")
+        forecasts = {
+            str(horizon): score_batch([station_id], horizon, snapshot, rows)[0]
+            for horizon in (30, 60)
+        }
+        return {
+            "snapshot": snapshot,
+            "model_version": metadata["version"],
+            "model_fallback": any(item["model_fallback"] for item in forecasts.values()),
+            "station": station_overview(station_id, rows[station_id]),
+            "forecasts": forecasts,
+        }
+
+    @app.get("/replay")
+    def replay_moments(limit: int = Query(50, ge=1, le=200)):
+        """Archived moments that have a recorded prediction log."""
+        return {"moments": store.replay_moments(limit)}
+
+    @app.get("/replay/{poll_id}")
+    def replay(poll_id: str, horizon: int = Query(30, ge=30, le=60)):
+        """Recorded snapshot + recorded predictions, in the live /map shape."""
+        horizon = 30 if horizon < 45 else 60
+        poll = store.poll_by_id(poll_id)
+        if poll is None:
+            raise HTTPException(404, "Unknown poll id")
+        states = cached_states(poll)
+        if states is None:
+            raise HTTPException(503, "Raw snapshot is not available for this poll")
+        recorded = {row["station_id"]: row for row in store.predictions_for_poll(poll_id, horizon)}
+        stations_out = []
+        for station_id, state in states.items():
+            eligible = _eligible(state)
+            if not eligible and station_id not in recorded:
+                continue
+            bikes = state.get("num_bikes_available", 0)
+            docks = state.get("num_docks_available", 0)
+            row = {
+                "station_id": station_id,
+                "name": state.get("name"),
+                "latitude": state.get("latitude"),
+                "longitude": state.get("longitude"),
+                "capacity": state.get("capacity"),
+                "current_bikes": bikes,
+                "current_docks": docks,
+                "expected_bikes_after": None,
+                "expected_docks_after": None,
+                "estimated_bikes_after": None,
+                "forecast_departures": None,
+                "forecast_arrivals": None,
+                "warning_score": None,
+                "recommendation": "unavailable" if not eligible else None,
+                "suggested_bikes": 0,
+                "state": "unavailable" if not eligible else "unknown",
+            }
+            prediction = recorded.get(station_id)
+            if prediction:
+                dep = prediction["departures"]
+                arr = prediction["arrivals"]
+                net = bikes + arr - dep
+                expected_bikes = max(0.0, net)
+                expected_docks = max(0.0, docks + dep - arr)
+                shortage = max(0.0, LOW_WATER - expected_bikes) if docks > 0 else 0.0
+                overflow = max(0.0, LOW_WATER - expected_docks) if bikes > 0 else 0.0
+                recommendation = prediction["recommendation"]
+                warning = prediction["warning_score"]
+                row.update(
+                    {
+                        "forecast_departures": dep,
+                        "forecast_arrivals": arr,
+                        "expected_bikes_after": round(expected_bikes, 2),
+                        "expected_docks_after": round(expected_docks, 2),
+                        "estimated_bikes_after": round(net, 2),
+                        "warning_score": warning,
+                        "recommendation": recommendation,
+                        "suggested_bikes": suggested_bikes(shortage, overflow, recommendation),
+                        "state": warning_state(warning, recommendation),
+                        "issued_at": prediction["issued_at"],
+                        "target_window_utc": prediction["target_window_utc"],
+                        "model_version": prediction["model_version"],
+                    }
+                )
+            stations_out.append(row)
+        first = recorded and next(iter(recorded.values()))
+        return {
+            "replay": True,
+            "snapshot": {"poll_id": poll["id"], "retrieved_at": poll["retrieved_at"]},
+            "model_version": first["model_version"] if first else metadata["version"],
+            "model_fallback": False,
+            "horizon_min": horizon,
+            "issued_at": first["issued_at"] if first else None,
+            "target_window_utc": first["target_window_utc"] if first else None,
+            "stations": stations_out,
+        }
 
     @app.get("/predictions")
     def predictions(limit: int = Query(20, ge=1, le=200)):
         rows = store.recent_predictions(limit)
         return {"count": len(rows), "predictions": rows}
+
+    dashboard = Path(
+        dashboard_dir
+        if dashboard_dir is not None
+        else os.getenv("BIKEFLOW_DASHBOARD_DIR", "dashboard/dist")
+    )
+    if dashboard.is_dir():
+        app.mount("/dashboard", StaticFiles(directory=str(dashboard), html=True), name="dashboard")
+
+        @app.get("/", include_in_schema=False)
+        def root():
+            return RedirectResponse("/dashboard/")
 
     return app
