@@ -1,0 +1,20 @@
+[
+  {
+    "name": "calendar_only",
+    "feature_groups": ["calendar"],
+    "offset_statistic": "median",
+    "trees": 30
+  },
+  {
+    "name": "base_station",
+    "feature_groups": ["calendar", "weather", "holiday", "station"],
+    "offset_statistic": "median",
+    "trees": 30
+  },
+  {
+    "name": "plus_static",
+    "feature_groups": ["calendar", "weather", "holiday", "station", "area", "daylight", "school"],
+    "offset_statistic": "median",
+    "trees": 30
+  }
+]
