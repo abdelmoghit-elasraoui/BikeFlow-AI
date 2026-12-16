@@ -1,0 +1,9 @@
+[Unit]
+Description=Prune BikeFlow predictions past the retention period daily
+
+[Timer]
+OnCalendar=*-*-* 04:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

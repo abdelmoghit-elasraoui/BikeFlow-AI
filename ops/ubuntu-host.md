@@ -136,3 +136,44 @@ Growth is about 300MB per day (~9GB per month), against 67GB free on the
 - Collection was down from 24 October (Windows disk full) to 4 November. The
   outage is visible in `coverage` as `max_gap_seconds` (~967,550s) and in the
   `errors` table (`No space left on device`).
+
+## PostgreSQL (Sprint 2)
+
+`BIKEFLOW_DATABASE_URL` in `/etc/bikeflow.env` selects the backend; without it
+the services fall back to the SQLite file in the data directory. The store
+interface, schema and queries are identical on both.
+
+```bash
+apt-get update && apt-get install -y postgresql
+su - postgres -c "psql -c \"CREATE ROLE bikeflow LOGIN PASSWORD '<generated>';\""
+su - postgres -c "psql -c \"CREATE DATABASE bikeflow OWNER bikeflow;\""
+cat > /etc/bikeflow.env <<'EOT'
+BIKEFLOW_DATABASE_URL=postgresql://bikeflow:<generated>@127.0.0.1:5432/bikeflow
+BIKEFLOW_PREDICTIONS_RETENTION_DAYS=30
+EOT
+chmod 600 /etc/bikeflow.env
+```
+
+Migrate the existing log once (the collector and API can keep running; poll
+inserts are idempotent and predictions upsert on the dedup key):
+
+```bash
+cd /srv/bikeflow
+.venv/bin/bikeflow migrate-store --sqlite data/observations.sqlite --to "$BIKEFLOW_DATABASE_URL"
+```
+
+Install the units from `ops/` (they load `/etc/bikeflow.env`), run one prune
+and verify both services read from PostgreSQL:
+
+```bash
+cp ops/bikeflow-collector.service ops/bikeflow-api.service /etc/systemd/system/
+cp ops/bikeflow-prune.service ops/bikeflow-prune.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl restart bikeflow-collector bikeflow-api
+systemctl enable --now bikeflow-prune.timer
+systemctl status bikeflow-prune.timer --no-pager
+journalctl -u bikeflow-api -n 5 --no-pager
+```
+
+Retention: predictions older than 30 days are deleted by the daily timer and at
+API startup. Raw snapshots, polls and errors are kept.
