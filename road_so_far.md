@@ -5,12 +5,518 @@ _State as of 16 December 2026, after Sprint 2 was merged into `main`._
 A complete record of what was built, measured, deployed and learned from the
 first session to the current `v5` deployment. It is a narrative companion to the
 per-sprint reports in `reports/` and the reference guide in
-`docs/PROJECT_GUIDE.md`.
+`docs/PROJECT_GUIDE.md`. **Part 0 below is the standing reference description**
+(project, tools, architecture, production readiness); Parts 1–14 are the dated
+record of how it got here.
+
+---
+
+# Part 0 — Project reference
+
+_Added 16 December 2026. This is the standing description of the project: what
+it is, what it does, how, what it runs on, every tool and why, the full
+architecture, and production readiness. Parts 1–14 below are the dated record of
+how it got here._
+
+## 0.1 What BikeFlow AI is
+
+BikeFlow AI is a local, CPU-only forecasting and decision-support system for
+Citi Bike NYC. It predicts how many bikes will leave and arrive at each station
+in the next 30 and 60 minutes, combines those flows with live station state,
+and turns them into a ranked rebalancing queue: which stations need bikes added,
+which need bikes removed, which are full, empty or disabled, and by how many
+bikes.
+
+It is built for dispatchers who decide where to send rebalancing vans, and for a
+semester project with hard constraints: no paid or black-box AI services, models
+trained locally on an ordinary laptop (8 GB RAM), evaluated on held-out data,
+and exported as standalone artifacts.
+
+| Question | Answer |
+| --- | --- |
+| Domain | Citi Bike NYC station rebalancing |
+| Predictions | departures and arrivals, 30 and 60 minutes ahead, per station |
+| Output | ranked queue with risk, suggested bike move, target, recommendation |
+| Users | dispatchers / operators (dashboard + JSON API) |
+| Data | 13 months of trips (50,472,470 rows), live GBFS every 60 s, hourly weather |
+| Models | four pooled LightGBM models (`v5`), 27 features each |
+| Decision layer | Poisson/Skellam expected blocked trips + capacity-based target |
+| Storage | PostgreSQL 18 in production, SQLite fallback; raw snapshots as gzip files |
+| Interface | FastAPI JSON API + React/Leaflet dashboard by the same host |
+| Tests | 62 automated tests, plus 11 PostgreSQL store tests with a test server |
+
+## 0.2 What it does
+
+1. **Forecasts flow.** For every eligible station it predicts departures and
+   arrivals for the next full 30-minute and 60-minute UTC window (four models:
+   30/60 × departures/arrivals).
+2. **Scores risk.** Using the forecast flows as Poisson rates and the current
+   bikes/docks, it computes the expected number of blocked trips in the window
+   (departures with no bike, arrivals with no dock), plus the probability of
+   being empty or full.
+3. **Suggests a move.** It computes a capacity-based target for the station: the
+   centre of the 95% Poisson service range for the window. The suggestion is
+   `round(target) − current bikes`, a signed number of bikes to add (+) or remove
+   (−). Examples from the live queue: −8, −19, −37, +6, +7, −24, +12, −51.
+4. **Ranks the queue.** Priority = expected blocked trips + off-balance fraction
+   (`|move| / active slots`). States are normal, warning, critical, degraded
+   (inspect) and unavailable. The queue is ordered by priority.
+5. **Serves a dashboard.** A React Single Page App shows a station map coloured
+   by state, the ranked queue, station detail for both horizons (risk,
+   probabilities, target, timestamps, assumptions, 60-minute availability
+   history) and a recorded-replay mode built from archived snapshots and
+   prediction logs.
+6. **Collects and logs.** A collector polls GBFS `station_information` and
+   `station_status` every 60 seconds and stores raw gzip snapshots indexed in
+   the database. Every issued prediction is logged before its target window so
+   it can be evaluated later.
+
+## 0.3 How it works end to end
+
+```text
+OFFLINE (training, on the Mac)
+
+trip ZIPs ──► trips.audit ──► session2 ──► Parquet targets (30/60 min)
+                                              │   manifest, station_spans, baseline_v0
+station mapping ─────────────────────────────►┤
+weather API ──► weather cache (monthly) ──────┤
+                                              ▼
+                                     features.build(groups)
+                                              │
+                              chronological split:
+                    train < 2026-10-06 ≤ val < 2026-10-20 ≤ test
+                                              │
+                      ┌───────────────────────┴───────────────────────┐
+                      ▼                                               ▼
+               per-key offset table                          LightGBM booster
+            (median per station×weekday×slot)             (L1 objective, residual)
+                      └───────────────────────┬───────────────────────┘
+                                              ▼
+                              validation shrinkage λ
+                         prediction = offset + λ × booster
+                                              │
+                                              ▼
+                         data/models/v5/ artifacts (booster, offset, metadata, metrics)
+```
+
+```text
+ONLINE (serving, on the Sydney VPS)
+
+GBFS feed ──► collector (60 s) ──► raw gzip snapshot ──► polls table (PostgreSQL 18)
+                     │
+                     └──► errors table on failure (never a fake observation)
+
+Open-Meteo live forecast ──► weather timer (30 min) ──► live_forecast.parquet
+
+request /map, /queue, /stations/{id}, /forecasts/{id}
+  │
+  ├─ latest poll + raw snapshot (30 s cache)
+  ├─ build feature frame: calendar + weather + holidays + station context
+  │    from the group list stored in the model's metadata.json
+  ├─ model: offset[station, weekday, slot] + λ × booster.predict()
+  │    missing booster → offset only, model_fallback = true
+  ├─ scoring.py:
+  │    risk = E[blocked departures] + E[blocked arrivals]  (Poisson/Skellam)
+  │    target = centre of 95% Poisson service range; suggested = round(target) − bikes
+  │    priority = risk + imbalance; state classification
+  ├─ log predictions (dedup; one set per target window; 30-day retention)
+  └─ JSON response ──► React dashboard (map, queue, detail, replay)
+```
+
+**Leakage rules.** Chronological split only. The offset table uses rows strictly
+before the validation boundary. Station encoding is fitted on training rows
+only. Weather uses archived forecast runs (what a forecaster knew at issue
+time), not reanalysis. `station_spans` excludes windows outside a station's
+observed trip lifespan rather than filling zeros. No lag features are used
+because the snapshot archive is only five weeks old and a lag would be
+train-only.
+
+**Prediction logging rules.** Unique key (snapshot, target window, horizon,
+station, model): repeated calls for one snapshot update the row. `/map` and
+`/queue` log once per target window and horizon, so a 60-second dashboard poll
+cannot grow the table without bound. Rows older than 30 days are deleted at API
+startup and by the daily timer; raw snapshots and poll metadata are kept.
+
+## 0.4 Infrastructure
+
+### Machines and roles
+
+| Where | What it is | Role |
+| --- | --- | --- |
+| Mac (development) | macOS, arm64, 8 cores, 8 GB RAM; Python 3.12, uv, Node 22, Docker 29.9 (test only) | Trip downloads, target building, model training, tests, lint, dashboard build |
+| Sydney VPS | Ubuntu 26.04, 2 vCPU, 3 GB RAM, 19 GB root disk (`/`), 100 GB data disk (`/data`) | 24/7 collection, API, dashboard, PostgreSQL, timers |
+| GitHub | `abdelmoghit-elasraoui/BikeFlow-AI` | Code, issues, PRs, project board |
+| Citi Bike | GBFS live feeds + monthly trip ZIPs on S3 | Public source data |
+| Open-Meteo | Historical forecast API + live forecast API | Hourly weather, no key |
+
+### VPS services (systemd)
+
+| Unit | Command / schedule | Purpose |
+| --- | --- | --- |
+| `bikeflow-collector.service` | `bikeflow collect --count 0 --interval 60` | Poll GBFS every 60 s; write raw gzip snapshot; insert poll row in PostgreSQL; log one JSON line |
+| `bikeflow-api.service` | `bikeflow serve --version v5 --host 127.0.0.1 --port 8000` | FastAPI + built dashboard at `/dashboard/` |
+| `bikeflow-weather.timer` | every 30 min (and 2 min after boot) | `bikeflow weather-collect` → `data/weather/live_forecast.parquet` |
+| `bikeflow-prune.timer` | daily 04:15 UTC | `bikeflow prune-predictions` → delete predictions older than 30 days |
+| `postgresql.service` | always on | PostgreSQL 18, database `bikeflow`, role `bikeflow` |
+
+All BikeFlow units load `EnvironmentFile=-/etc/bikeflow.env` (root, mode 600):
+`BIKEFLOW_DATABASE_URL=postgresql://bikeflow:<secret>@127.0.0.1:5432/bikeflow`,
+`BIKEFLOW_PREDICTIONS_RETENTION_DAYS=30`. Secrets are not in Git.
+
+### Paths and disks
+
+```text
+/srv/bikeflow/                     git checkout, .venv, dashboard/dist
+/srv/bikeflow/data/raw/gbfs  ->    /data/bikeflow_raw/gbfs   (68,282 files, 14 GB)
+/data/gbfs/                        pre-merge archive, 16 Oct–12 Nov (3.8 GB, kept)
+/srv/bikeflow/data/models/         v1 … v5 artifacts
+/srv/bikeflow/data/weather/        live_forecast.parquet
+/srv/bikeflow/data/observations.sqlite   SQLite fallback (not used when Postgres is set)
+/srv/bikeflow/dashboard/dist/      built React bundle
+Mac: data/                         local-only: trips ZIPs 8.1 GB, processed targets 68 MB, models 105 MB, weather caches
+```
+
+The live raw archive was moved from `/srv` to `/data/bikeflow_raw/gbfs` on
+16 December 2026 (verified by file count, bytes and checksum) after the root disk
+reached 93%; `/srv/bikeflow/data/raw/gbfs` is a symlink. Verification at that
+time: root 3.9 GB used of 19 GB (22%), `/data` 27 GB used of 98 GB (29%).
+
+### Access and network
+
+- SSH is key-only (alias `bikeflow`, port 3137). No password login.
+- The API binds to `127.0.0.1:8000` and is not publicly reachable. It is used
+  from the Mac through `ssh -f -N -L 8000:127.0.0.1:8000 bikeflow`, then
+  `http://localhost:8000/dashboard/` (or `/health`, `/queue`, …).
+- Alternative hostnames: `bikeflow-old`, `bikeflow-windows` are retired.
+- Data transfer: artifacts and the dashboard bundle are `scp`/`rsync` from the
+  Mac; code arrives via Git (`git pull`, restart service). There is no CI/CD yet.
+
+### Current live state (16 December 2026 checks)
+
+- Collector active, one poll per minute; 68,195 polls, 68,282 raw files (14 GB),
+  2,520 live stations; snapshot age typically under 60 s.
+- API active, model `v5`, `storage: postgres`, `model_fallback: false`.
+- PostgreSQL: 46,486 predictions after retention and the target-window guard,
+  128 errors; 20 replay moments.
+- Live scoring at 09:21 UTC: 2,458 eligible stations, 198 critical, 1,242
+  warning, 1,011 normal, 7 degraded; 2,358 stations with a move, 74 distinct
+  quantities from −51 to +38.
+- Timers: weather archive updated every 30 min; prune scheduled daily 04:15 UTC.
+
+## 0.5 Tools: full name, definition, why used, and why not another
+
+### Data and language
+
+| Tool (full name) | Definition | Used for | Why this and not another |
+| --- | --- | --- | --- |
+| Python 3.12 | General-purpose programming language | Everything: ingestion, data, training, API, scoring | Mature data/ML stack (pandas, LightGBM) and web stack (FastAPI) in one language; local-AI constraint. Not Node/R for ML, not Java for research speed |
+| uv | Python package/project manager by Astral | Locked dependencies, Python 3.12, virtualenv | Fast, lockfile (`uv.lock`), reproducible installs; simpler than pip+venv; not conda (heavy), not plain pip (no lock) |
+| pandas | Python Data Analysis Library | Loading Parquet, timezone handling, groupby joins | Mature timezone/DST and grouped operations; fast enough for 40M rows. Not Polars (another API, not needed), not Spark (laptop constraint) |
+| NumPy | Numerical Python array library | Key-index tables, `bincount`, PMF arrays in scoring | Vectorized numeric work and memory control at 40M rows; core dependency |
+| Apache Arrow / PyArrow | Columnar in-memory format and Python bindings | Reading/writing partitioned Parquet | Fast columnar reads, column pruning, compression; standard Parquet implementation |
+| Apache Parquet | Columnar file format | 30/60-min targets partitioned `year=/month=/` | Compact and column-selective; not CSV (large/slow), not SQLite (row store, 40M rows), not HDF5 (less standard tooling) |
+| LightGBM | Light Gradient Boosting Machine (Microsoft) | Four pooled regression models | Strong on tabular count data, CPU-only, native categorical `station_code`, L1 objective, early stopping, 3–4 MB artifacts. Not XGBoost/CatBoost (comparable; LightGBM chosen for speed/leaf-wise + categorical), not deep learning (laptop CPU, tabular), not ARIMA per station (2,130 models, sparse series, no cold start) |
+| scikit-learn | Machine-learning library for Python | `LGBMRegressor` wrapper, train/validation API | Required for the sklearn interface of LightGBM; no extra model family used |
+| SciPy | Scientific Python library | `scipy.stats.poisson` for exact Poisson PMFs in `scoring.py` | Exact probabilities; a hand-rolled recurrence/normal approximation is riskier |
+| Hatchling | Python build backend | Package metadata/build for `bikeflow-ai` | Standard for `pyproject.toml`, simple; no extra build system |
+| gzip / JSON | Python standard library compression and JSON | Raw GBFS snapshot format | Compressed raw payload preserved exactly; ~200–300 MB/day instead of ~2 GB. Not zstd (stdlib gzip is enough), not Parquet (raw payload must stay verbatim) |
+| Git | Distributed version control | History, branches, rollback | Required for collaboration and PR workflow |
+| GitHub | Code hosting and collaboration | Repository, issues #1–#21, PRs #22–#28, project board | Course and review workflow. GitHub Actions deliberately absent until Sprint 4 |
+
+### Serving, storage, operations
+
+| Tool (full name) | Definition | Used for | Why this and not another |
+| --- | --- | --- | --- |
+| FastAPI | Python web framework for APIs | `/health`, `/freshness`, `/stations`, `/map`, `/queue`, `/forecasts`, `/replay`, `/predictions`, static dashboard | Typed query/response validation via Pydantic, automatic OpenAPI docs, async server; lighter than Django, built-in where Flask needs add-ons |
+| Uvicorn | ASGI server for Python | Runs the FastAPI app on `127.0.0.1:8000` | Standard FastAPI server, single process is enough for 2,520 stations at ~0.5 s per map call |
+| Pydantic | Data validation library | Query parameter validation (`ge`, `le`, optional `poll_id`) through FastAPI | Comes with FastAPI; explicit validation without hand-written parsers |
+| SQLite 3 | Embedded file database (Python `sqlite3`) | Local default and test database; fallback when no database URL is set | Zero setup, one file, perfect for tests/laptop. Not production: single writer, no concurrent network clients |
+| PostgreSQL 18 | Relational database | Production store: `polls`, `errors`, `predictions` | Concurrent collector + API, proper indexes, retention; backend switch is one env var. Not MySQL (PostgreSQL chosen; features sufficient), not SQLite in production (single writer), not NoSQL (joins/aggregates needed) |
+| psycopg 3 (`psycopg[binary]`) | PostgreSQL driver for Python | All PostgreSQL queries through `Store` | Direct SQL, modern driver, binary wheels; not psycopg2 (older driver), not SQLAlchemy ORM (unneeded abstraction; `Store` is the abstraction) |
+| systemd | Linux init and service manager | Services, restart-on-failure, boot start, timers | Built into Ubuntu; supervision + timers + journald in one; not cron (no restart/logging), not supervisord (extra dependency), not Windows Task Scheduler (host is Linux) |
+| journald / journalctl | systemd logging system | Service logs (`journalctl -u bikeflow-*`); collector prints JSON lines | Built-in with systemd, no extra stack; not ELK/Prometheus (too heavy for 2 vCPU) |
+| OpenSSH | Secure shell, key-based auth and port forwarding | Admin, key login, `ssh -L 8000:127.0.0.1:8000` tunnel | Keeps the unauthenticated prototype private without a VPN or public TLS yet; not exposing HTTP (no auth/TLS yet) |
+| rsync / scp | File copy over SSH | Model artifacts and dashboard bundle to the VPS | Simple, resumable; deployment is manual until CI/CD (Sprint 4) |
+| Docker 29.9 | Container runtime | Local PostgreSQL 16 test server for `tests/test_store.py` | Reproducible DB for tests without installing Postgres on the Mac; not used in production yet (Sprint 4) |
+| pytest | Python test runner | 62 tests: data, features, models, API, storage, scoring | Fixtures and simple asserts; standard |
+| Ruff | Linter and formatter (Rust) | `ruff check`, `ruff format` | One fast tool instead of flake8 + black + isort |
+| Headless Google Chrome | Browser without window | Manual screenshot checks of the rendered dashboard (live, detail, replay) | Confirms actual UI rendering, not just HTTP 200 |
+
+### Data sources, UI, weather
+
+| Tool (full name) | Definition | Used for | Why this and not another |
+| --- | --- | --- | --- |
+| GBFS (General Bikeshare Feed Specification) | Open standard for bike-share live feeds from Citi Bike | `station_information`, `station_status` every 60 s | Official, documented, no scraping; the collector resolves feed URLs from discovery rather than hardcoding them |
+| Citi Bike monthly trip data | Official CSV-in-ZIP archives on S3 | Trips Oct 2025–Oct 2026 | Official historical source; no third-party copy |
+| Open-Meteo | Free weather API (no key) | Historical forecast API (training) and live forecast API (serving) | Historical **forecast runs** match what was known at prediction time (no reanalysis leakage); free; no key. Not ERA5 (later observations), not paid APIs (constraint), not NOAA raw (more parsing) |
+| React 18 | JavaScript UI library | Dashboard components | Component state for map/queue/detail/replay; widely used; not Angular (heavier), not plain JS (stateful UI harder), no SSR needed |
+| Vite 6 | Frontend build tool and dev server | `npm run build`, dev proxy to API | Fast build, minimal config, static output; not webpack/Create React App (slower/legacy) |
+| Leaflet 1.9 | Open-source JavaScript map library | Station map, markers, tooltips, click selection | Free, no key, ~150 KB; works with OSM tiles; not Mapbox GL or Google Maps (API keys/cost), not deck.gl (heavier) |
+| OpenStreetMap (OSM) standard tiles | Free map tile service | Map background | Free with attribution; if tiles fail, markers and controls still render |
+| Node.js 22 / npm 11 | JavaScript runtime and package manager | Build the dashboard only (not on the VPS) | Required toolchain for React/Vite; the VPS serves the built static files |
+
+### Deliberately not used
+
+- **Kubernetes / Kafka / Spark / Dask / Redis** — one small VPS, 60-second polls and 40M-row batch jobs that fit in pandas/LightGBM; an in-process 30-second cache covers the API read path.
+- **TensorFlow / PyTorch / LLM APIs / any paid model API** — tabular counts on CPU and the local-AI constraint.
+- **ARIMA/SARIMA per station** — 2,130 sparse series would mean 2,130 models and no pooling/cold start.
+- **Mapbox / Google Maps / paid weather APIs** — keys/cost with no measured benefit.
+- **Docker, GitHub Actions, MLflow, Prometheus/Grafana, JWT** — planned in Sprint 3/4; the current deploy is manual and the API is unauthenticated on localhost behind SSH.
+
+## 0.6 Architecture in detail
+
+### Layers
+
+| Layer | Files | Responsibility |
+| --- | --- | --- |
+| Ingestion | `gbfs.py`, `collector.py`, `weather.py` | Fetch and validate GBFS feeds, write raw gzip snapshots, index poll metadata, log errors; cache hourly weather forecasts |
+| Data preparation | `trips.py`, `session2.py` | Audit monthly trip ZIPs, map station IDs, turn trips into 30/60-min windows with eligibility spans and baseline v0 |
+| Feature layer | `features.py` | Named groups (`calendar`, `weather`, `holiday`, `station`) and one `build()` used by training and serving; group order stored in metadata |
+| Model layer | `model.py` | Chronological split, station encoding, offset table (mean or median), LightGBM training (L1), shrinkage, evaluation, versioned artifacts |
+| Decision layer | `scoring.py` | Expected blocked trips (Poisson/Skellam), p(empty)/p(full), capacity-based target, suggested move, priority, state |
+| Serving layer | `api.py` | Snapshot read/cache, feature assembly, inference, scoring, prediction log, replay, history, static dashboard mount, fallback |
+| Storage layer | `store.py` | One interface for SQLite and PostgreSQL: schema, poll/error/prediction methods, dedup, retention, migration |
+| Presentation | `dashboard/` | React/Vite/Leaflet SPA: map, queue, station detail, live/replay, edge states |
+| Cross-cutting | `progress.py`, `cli.py`, `ops/`, `tests/` | Timestamped progress logs, one CLI for all stages, systemd units/runbook, 62 tests |
+
+### Data contracts
+
+| Producer → consumer | Contract |
+| --- | --- |
+| `session2` → `model` | Partitioned Parquet targets (`targets_30min`, `targets_60min`), `manifest.json`, `station_spans.csv`, `baseline_v0.json` |
+| `weather` → `features` | Hourly frame with `weather_hour` (UTC) and columns: temperature, apparent, precipitation, wind, humidity, cloud, snow depth, visibility, gusts, dew point, snowfall, is_precipitating, is_cold, rain_last_3h, temp_anomaly_30d |
+| `features` → `model` / `api` | `feature_columns(groups)`: 6 calendar (`station_code`, weekday, hour, minute_slot, is_weekend, day_of_year), 15 weather, 3 holiday (`is_holiday`, day before, day after), 3 station (`latitude`, `longitude`, `neighbours_500m`) |
+| `model` → `api` | Version directory: `{h}min_{flow}.txt` (booster), `{h}min_{flow}_base.npy` (offset table), `metadata.json` (`version`, `dataset_hash`, `feature_columns`, `feature_groups`, `station_codes`, `unknown_station_code`, `station_context`, `calibration`, `weather` digest, `params`), `metrics.json` |
+| `api` → `scoring` | Current `bikes`, `docks`, `capacity` and forecast `departures`/`arrivals` arrays |
+| `scoring` → `api` | `risk_score`, `p_empty`, `p_full`, `expected_bikes_shortfall`, `expected_docks_shortfall`, `target_bikes`, `suggested_bikes`, `imbalance_ratio`, `priority_score`, `recommendation`, `state` |
+| `api` → client | Station record: identity, name/coordinates/capacity, flows, expected state, risk/probabilities, target, suggestion, recommendation, state, model version, issued/target times, snapshot provenance |
+| `store` ↔ all | Poll index (`polls`), errors, predictions; raw payload files are referenced, never stored in the database |
+
+### Feature groups (27 features)
+
+| Group | Count | Columns | Source |
+| --- | ---: | --- | --- |
+| `calendar` | 6 | station code, weekday, hour, minute slot, weekend, day of year | window timestamp in `America/New_York` |
+| `weather` | 15 | temperature, apparent, precipitation, wind, humidity, cloud, snow depth, visibility, gusts, dew point, snowfall, precipitating, cold, rain last 3 h, 30-day temperature anomaly | Open-Meteo archived forecast run, joined by containing hour |
+| `holiday` | 3 | US federal holiday, day before, day after | computed locally |
+| `station` | 3 | latitude, longitude, stations within 500 m | verified station mapping |
+
+### Model layer
+
+- Four pooled LightGBM regressors (`30min_departures`, `30min_arrivals`,
+  `60min_departures`, `60min_arrivals`); `station_code` is a categorical feature,
+  so one model covers all stations.
+- `v5`: 1,200 trees max, learning rate 0.05, 31 leaves, early stopping 50,
+  `objective=regression_l1` (L1 is the decision metric: MAE is minimised by the
+  conditional median).
+- Offset: per-key median per (station, weekday, slot) from rows strictly before
+  the validation boundary, saved as `_base.npy`. The booster predicts the
+  correction; serving adds the offset back.
+- Shrinkage: λ fitted on validation so prediction = offset + λ × booster; λ = 0
+  is the baseline table and cannot make the model worse than it. `v5` λ:
+  1.50/1.50 at 30 min, 1.40/1.35 at 60 min.
+- Split: train < 2026-10-06, validation 6–19 Oct, untouched test 20 Oct–2 Nov
+  2026.
+- `v5` test MAE: 30 min departures 0.8659, arrivals 0.8615 (baseline 0.8958 /
+  0.8974, +3.3% / +4.0%); 60 min departures 1.3892, arrivals 1.3941 (baseline
+  1.4682 / 1.4763, +5.4% / +5.6%). Versions `v1`–`v5` remain side by side;
+  `v1` was 3 months (0.412/0.408 at 30 min, 0.746/0.740 at 60 min).
+- Missing booster: the offset table alone serves that flow and the response says
+  `model_fallback: true`.
+- Live-state correction (`live.py`): a residual model over the deployed forecast
+  with bikes/docks/capacity features; trained on the 16–24 October overlap but
+  **disabled** by its gate because its gain was an October seasonal level fix
+  that reversed in November.
+
+### Decision layer (`scoring.py`)
+
+- Forecast counts are treated as independent Poisson rates `λ_dep`, `λ_arr`;
+  net change `N = arrivals − departures` is Skellam (exact convolution of the
+  two Poisson pmfs).
+- `risk_score = E[max(0, −(bikes + N))] + E[max(0, N − docks)]` — expected
+  blocked trips (departures with no bike + arrivals with no dock) per window,
+  uncapped. `p_empty = P(bikes + N < 0)`, `p_full = P(N > docks)`;
+  `expected_bikes_shortfall` / `expected_docks_shortfall` are the two terms.
+- `target_bikes`: centre of the 95% Poisson service range on both sides.
+  `req_bikes = λd + 1.645√λd`, `req_docks = λa + 1.645√λa`. If both fit in the
+  active slots `bikes + docks`, target = `(req_bikes + active − req_docks) / 2`;
+  if demand exceeds capacity, slots split proportionally. With near-zero
+  overnight flows the target is half the active slots.
+- `suggested_bikes = round(target) − bikes`; `imbalance_ratio = |suggested| /
+  active`.
+- `priority_score = risk_score + imbalance_ratio`.
+- States: `unavailable` (0 bikes + 0 docks), `degraded`/`inspect` (active slots
+  below half reported capacity), `critical` (risk ≥ 0.5 or imbalance ≥ 0.5),
+  `warning` (risk ≥ 0.05 or imbalance ≥ 0.25), else `normal`.
+- Replay re-scores recorded flows against the recorded snapshot with the same
+  function. The stored prediction column `warning_score` holds risk_score and
+  is exposed as `risk_score`.
+
+### Serving layer (`api.py`)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health` | `status`, `model_version`, `dataset_hash`, `has_snapshot`, `model_fallback`, `storage` |
+| `GET /freshness` | newest poll id, age in seconds, station count, `stale` (> 600 s) |
+| `GET /stations` | eligible stations with bikes, docks, disabled, last_reported, name, coordinates, capacity |
+| `GET /stations/{id}` | current state + both 30/60 forecasts + scoring |
+| `GET /stations/{id}/history?minutes=60&poll_id=` | recent archived availability from raw snapshots (capped at 360 min) |
+| `GET /forecasts/{station_id}?horizon=30\|60` | single-station forecast + scoring + provenance; logs one prediction |
+| `GET /map?horizon=` | all eligible stations with forecast, state, coordinates, scoring (the live dashboard feed) |
+| `GET /queue?horizon=&limit=` | stations ranked by priority (limit 1–100) |
+| `GET /replay` | recorded moments: polls with a prediction log, per-horizon counts |
+| `GET /replay/{poll_id}?horizon=` | recorded snapshot + recorded flows re-scored; same shape as `/map`, `replay: true` |
+| `GET /predictions?limit=` | persisted prediction log (risk exposed as `risk_score`) |
+| `GET /dashboard/` | built React SPA; `/` redirects there; index served no-store |
+| `GET /openapi.json`, `/docs` | schema and interactive docs |
+
+- Snapshot read is cached 30 s; raw station state, capacity, coordinates and name
+  come from the newest raw poll; history/replay read archived raw polls with a
+  small in-memory cache.
+- Dashboard: `StationMap` (Leaflet canvas markers coloured by state, tooltips,
+  selection, legend), `QueuePanel` (sorted by priority, signed move as the main
+  number, target and risk in the subtitle, hides rows with no move/risk and no
+  inspect flag), `StationDetail` (current bikes/docks/capacity; both horizons
+  with departures, arrivals, expected state, risk, probabilities, target, off
+  balance, priority; assumptions; 60-min availability sparkline), live/replay
+  toggle with RECORDED REPLAY banner and moment picker, banners for stale,
+  error/unavailable, fallback model, degraded; deep links
+  `?station=&horizon=&mode=replay&poll=`.
+
+### Storage layer (`store.py`)
+
+- `Store(url)`; `BIKEFLOW_DATABASE_URL` selects `postgresql://…` or defaults to
+  `sqlite:///<data_dir>/observations.sqlite`; both use the same schema.
+- Tables:
+  - `polls` (id, retrieved_at, source_updated, status_hash, repeated_source,
+    raw_path, station_count, invalid_count, stale_count, ttl, eligible_count).
+  - `errors` (retrieved_at, message).
+  - `predictions` (id serial, issued_at, target_window_utc, horizon_min,
+    station_id, model_version, snapshot_poll_id, departures, arrivals,
+    warning_score, recommendation).
+- Unique index on predictions: `(snapshot_poll_id, target_window_utc,
+  horizon_min, station_id, model_version)` → upsert. Indexes on `issued_at`,
+  `snapshot_poll_id`, `(target_window_utc, horizon_min, model_version)`.
+- Retention: `prune_predictions(days=30)` deletes predictions older than
+  `issued_at` cutoff; polls and raw snapshots are never pruned.
+- Migration: `bikeflow migrate-store --sqlite PATH --to URL` idempotent; on
+  16 Dec 2026: 68,178 polls, 128 errors, 70,839 predictions → 63,495 after
+  deduplication. `init_schema` handles legacy SQLite duplicates before creating
+  the unique index.
+
+### Operational flow and failure handling
+
+- **Collection failure:** the collector catches exceptions, writes a row to
+  `errors`, prints a JSON error line; it never fabricates an observation.
+- **Stale data:** API and UI compute snapshot age; `stale` flag at > 600 s;
+  dashboard shows a stale banner.
+- **Feed outage / demo:** replay mode uses archived snapshots and recorded
+  predictions; the banner says "Recorded replay — not live data".
+- **Model unavailable:** fallback to the offset table (the baseline) and
+  `model_fallback: true` in `/health` and responses; UI shows a fallback banner.
+- **Degraded station:** active slots below half capacity → `inspect`/`degraded`,
+  no rebalancing move.
+- **Prediction growth:** snapshot dedup + window guard + 30-day retention;
+  one `/map` or `/queue` call logs once per target window, not every minute.
+- **Raw archive:** immutable gzip files on the `/data` disk, symlinked from
+  `/srv/bikeflow/data/raw/gbfs`; no retention deletion.
+
+### Deployment and changes (current manual process)
+
+1. Branch from `main`, commit, open PR, run tests and lint, merge on GitHub
+   (PRs #22–#28 so far).
+2. On the VPS: `cd /srv/bikeflow && git pull`, then `systemctl restart
+   bikeflow-api` (or collector).
+3. Model versions: copy `data/models/<v>` from the Mac, point `ExecStart` at
+   `--version <v>`, `systemctl daemon-reload && systemctl restart bikeflow-api`.
+4. Dashboard: `cd dashboard && npm run build`, rsync `dashboard/dist/` to
+   `/srv/bikeflow/dashboard/dist/`.
+5. Database: `su - postgres -c "psql …"` created the role/database; connection
+   in `/etc/bikeflow.env`; migrations via `bikeflow migrate-store`.
+
+## 0.7 Production readiness
+
+### Ready now
+
+- Service supervision: systemd `Restart=always`, boot start, timers for weather
+  (30 min) and pruning (daily), key-only SSH, API bound to localhost.
+- Data safety: raw snapshots immutable and separate from the database; SQLite
+  fallback and PostgreSQL production backend; idempotent migration; prediction
+  dedup, window-bounded logging, 30-day retention; raw data never pruned.
+- Failure behaviour: explicit error rows for collector failures; stale snapshot
+  flag (> 600 s); replay of archived observations/predictions; baseline fallback
+  with `model_fallback` flag when a booster is missing; degraded station state.
+- Reproducibility: versioned model directories `v1`–`v5`, dataset hashes,
+  deterministic training, metadata with feature groups/columns, 62 tests
+  (SQLite + PostgreSQL-backed store tests), ruff clean, dashboard build.
+- Dashboard usability: map, queue with real varied quantities, both horizons,
+  probabilities, assumptions, timestamps, availability history, replay, edge
+  states; deep links.
+
+### Not production-ready yet (and where it is planned)
+
+| Area | Current gap | Planned |
+| --- | --- | --- |
+| Authentication / roles | No auth; API is only protected by localhost + SSH tunnel | Sprint 3: JWT with operator/admin roles, secure password hashing, secret management |
+| Abuse protection | No rate limits, limited input validation | Sprint 3: rate limits, validation on every endpoint |
+| Evaluation | Warning precision/recall/lead time/top-K not measured against later snapshots; single 14-day test window | Sprint 3: warning-quality evaluation, baseline ranking comparison, rolling-origin/bootstrap |
+| Availability | Single VPS, no replicas; API is one process; no health probes/load balancer | Sprint 4: Docker, CI/CD, deployment target; multi-worker behind proxy if needed |
+| CI/CD | Manual git pull + scp/rsync + systemctl restart; no GitHub Actions workflows in the repo | Sprint 4: GitHub Actions test/build/deploy pipeline |
+| Containers | Docker only used locally for a PostgreSQL test; VPS runs a venv directly | Sprint 4: Docker for API, collector, database and jobs |
+| Backups / DR | Raw archive (14 GB) on the host's `/data` disk; PostgreSQL on the same host; no off-host backup or restore drill | Sprint 4: object storage, database backups |
+| Observability | journald + JSON collector log + timestamped progress logs + `/health`/`/freshness`; no metrics, alerts, dashboards, tracing | Sprint 4: metrics/alerts; drift monitoring |
+| Secrets | `/etc/bikeflow.env` mode 600, not in Git; password stored there | Sprint 4: secret manager/rotation |
+| Model lifecycle | Versions and hashes exist; promotion is manual except the live-state gate; no MLflow, no scheduled retraining | Sprint 4: scheduled retraining, MLflow, promotion gate with accepted/rejected candidates, rollback |
+| ML data limits | Calendar/weather only; no lags/events/school breaks; median predictions used as Poisson means; live-state correction disabled; single 14-day test window | Sprint 3/4 backlog; November trip archive now published (early Dec) to re-gate the live correction |
+| Public exposure | Not on the public internet; no TLS/reverse proxy | Sprint 4: public hosting with TLS, or keep internal-only with authenticated gateway |
+
+### Sprint 3 and Sprint 4 scope (from `PLAN.md`)
+
+- **Sprint 3 — robustness, security, evaluation (Session 9):** validate feed and
+  weather payloads; handle retries, missing observations, duplicate ingestion,
+  capacity changes, station additions/removals, inference failures; baseline
+  fallback when the model cannot run; JWT auth with operator/admin roles; secure
+  password hashing; input validation; API rate limits; evaluate station
+  inventory estimates and empty/full events against later GBFS snapshots with
+  matching tolerance; report warning precision, recall, lead time and top-K
+  capture versus ranking by current availability; evaluate arrivals/departures
+  against later trip records (not net inventory); checks for temporal leakage,
+  mapping, DST/window boundaries, duplicates, stale feeds and quantity bounds;
+  document rebalancing/demand caveats.
+- **Sprint 4 — cloud and industrialization:** Docker for API, collector,
+  database and jobs; GitHub Actions CI/CD; public deployment; object storage for
+  raw snapshots; scheduled retraining with MLflow; promotion gate demonstrated
+  with accepted and rejected candidates and rollback; drift checks.
+
+## 0.8 Verification snapshot (16 December 2026)
+
+- `.venv/bin/python -m pytest -q` → **62 passed, 5 skipped** (the 5 skipped are
+  PostgreSQL-parametrized store tests; with the Docker PostgreSQL test server:
+  **11 passed**).
+- `ruff check src tests` and `ruff format --check src tests` → clean.
+- `cd dashboard && npm run build` → builds `dashboard/dist` (~313 KB JS, 96 KB
+  gzipped, 22 KB CSS).
+- Live checks: `/health` → `{"status":"ok","model_version":"v5",
+  "model_fallback":false,"storage":"postgres"}`; `/freshness` → age < 60 s,
+  `stale:false`, 2,520 stations; `/`, 307 → `/dashboard/`; `/dashboard/` 200
+  with `Cache-Control: no-store`; `/map`, `/queue`, `/stations/{id}`,
+  `/stations/{id}/history`, `/replay`, `/replay/{poll_id}` all return 200.
+- Services active: `postgresql`, `bikeflow-collector`, `bikeflow-api`,
+  `bikeflow-weather.timer`, `bikeflow-prune.timer`; collector writes one poll
+  per minute; prediction count unchanged by two same-window `/map` calls (guard
+  verified live).
+- Tests cover: data foundation/DST/mapping/audit; session2 targets, eligibility
+  and baseline; feature groups, holidays and station context; weather cache,
+  join and live archive; live correction and promotion gate; model training,
+  offset/calibration, scoring distributions (brute-force match), API contract,
+  dashboard map/detail/history/replay/fallback/static mount; storage backends,
+  dedup, retention, replay grouping, legacy dedup and migration.
 
 ---
 
 ## Contents
 
+0. [Part 0 — Project reference](#part-0--project-reference) — what it is, how it works, infrastructure, tools, architecture, production readiness
 1. [What BikeFlow AI is](#1-what-bikeflow-ai-is)
 2. [Results at a glance](#2-results-at-a-glance)
 3. [Timeline](#3-timeline)
