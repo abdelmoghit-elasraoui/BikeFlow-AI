@@ -118,6 +118,8 @@ def test_build_live_features_uses_the_last_snapshot_before_each_window(tmp_path)
         "bike_ratio",
         "dock_ratio",
         "is_renting",
+        "is_empty",
+        "is_full",
     ]
     assert frame.station_code.nunique() == 2
     assert frame.window_start_utc.nunique() == 96

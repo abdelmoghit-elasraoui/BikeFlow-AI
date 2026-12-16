@@ -1,0 +1,27 @@
+# Sprint 3 modelling branch verification — feat/model-improvements (16 Dec 2026)
+
+## Local checks (Mac, repo root)
+.venv/bin/python -m pytest -q -W ignore::DeprecationWarning
+.venv/bin/ruff check src tests
+.venv/bin/bikeflow --help
+
+## Static features and events (offline, cached under data/static/sources and data/events)
+.venv/bin/bikeflow static-features --out data/static/station_area_features.csv
+.venv/bin/bikeflow events-fetch --out data/events/nyc_events.csv
+
+## November targets and live overlap
+.venv/bin/bikeflow extend-targets --previous data/processed/v2 --archive data/raw/trips/202611-citibike-tripdata.zip --month 202611 --out data/processed/v3
+.venv/bin/bikeflow live-features --version v5 --start 2026-11-04 --end 2026-12-01 --horizon 30 --out data/processed/live_nov_30min.parquet
+.venv/bin/bikeflow live-features --version v5 --start 2026-11-04 --end 2026-12-01 --horizon 60 --out data/processed/live_nov_60min.parquet
+.venv/bin/bikeflow train-live --version v5_nov_live --targets data/processed/v3 --live data/processed/live_2026_10-11_30min.parquet --horizon 30 --flow departures --weather-cache data/raw/weather_ext
+
+## Rolling-origin evaluation and ablation (6 folds, 30min departures, 20% station screen)
+.venv/bin/bikeflow rolling-eval --targets data/processed/v3 --variants reports/session-8/rolling_variants.json --folds 6 --horizons 30 --flows departures --weather-cache data/raw/weather_ext --area data/static/station_area_features.csv --events data/events/nyc_events.csv --station-fraction 0.2 --out reports/session-8/rolling_eval.json
+.venv/bin/bikeflow rolling-eval --targets data/processed/v3 --variants reports/session-8/followup_variants.json --folds 6 --horizons 30 --flows departures --weather-cache data/raw/weather_ext --area data/static/station_area_features.csv --events data/events/nyc_events.csv --station-fraction 0.2 --out reports/session-8/rolling_eval_followup.json
+
+## Withheld-station cold-start evaluation
+.venv/bin/bikeflow cold-start-eval --targets data/processed/v3 --variants reports/session-8/cold_start_variants.json --folds 2 --horizon 30 --flow departures --holdout-fraction 0.15 --station-fraction 0.25 --trees 30 --weather-cache data/raw/weather_ext --area data/static/station_area_features.csv --out reports/session-8/cold_start.json
+
+## Warning-quality evaluation against archived snapshots (VPS raw archive; branch code copied to /tmp/bikeflow_branch)
+ssh bikeflow 'cd /srv/bikeflow && PYTHONPATH=/tmp/bikeflow_branch /srv/bikeflow/.venv/bin/python -c "from bikeflow.cli import main; main()" warning-eval --models /srv/bikeflow/data/models --version v5 --data-dir /srv/bikeflow/data --start 2026-11-04 --end 2026-12-01 --horizon 30 --sample-minutes 10 --window-chunk 60 --weather-cache /tmp/weather_cache --out /tmp/warn_30_nov.json'
+scp bikeflow:/tmp/warn_30_nov.json reports/session-8/warning_eval_30min.json

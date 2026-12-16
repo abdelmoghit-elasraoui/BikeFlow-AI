@@ -272,6 +272,85 @@ replay mode with an explicit REPLAY banner. New API endpoints:
 `/map`, `/stations/{id}`, `/stations/{id}/history`, `/replay`, and
 `/replay/{poll_id}`.
 
+## Sprint 3: evaluation, live state, decision models and new features
+
+### Rolling-origin and warning evaluation
+
+```sh
+# Six chronological folds; variants JSON controls feature groups/shrinkage/Poisson/ablation:
+uv run bikeflow rolling-eval --targets data/processed/v3 \
+  --variants reports/session-8/rolling_variants.json --folds 6 \
+  --weather-cache data/raw/weather_ext --area data/static/station_area_features.csv \
+  --events data/events/nyc_events.csv --out reports/session-8/rolling_eval.json
+
+# Score warning precision/recall/top-K/lift/calibration against archived snapshots:
+uv run bikeflow warning-eval --models data/models --version v5 --data-dir data \
+  --start 2026-11-04 --end 2026-12-01 --horizon 30 --sample-minutes 10 \
+  --weather-cache data/raw/weather_ext --out reports/session-8/warning_eval_30min.json
+
+# Withheld-station (brand-new station) evaluation:
+uv run bikeflow cold-start-eval --targets data/processed/v3 --holdout-fraction 0.15 \
+  --weather-cache data/raw/weather_ext --area data/static/station_area_features.csv \
+  --events data/events/nyc_events.csv --out reports/session-8/cold_start.json
+```
+
+Warning evaluation reads archived GBFS snapshots directly: each target window's
+issue state is the last snapshot before the window, and `went_empty`/`went_full`
+are observed from sampled snapshots inside the window. It reports flag
+precision/recall/F1, probability calibration (`mean_p_empty`, `mean_p_full` vs
+event rates), per-window top-K precision/recall/lift for priority, P(empty),
+P(full), and a naive current-imbalance baseline.
+
+### November overlap and live-state retrain
+
+```sh
+# Add 202611 to the existing 13-month targets without rescanning old months:
+uv run bikeflow extend-targets --previous data/processed/v2 \
+  --archive data/raw/trips/202611-citibike-tripdata.zip --month 202611 --out data/processed/v3
+
+# Build live features from archived snapshots (on the VPS where raw snapshots live):
+uv run bikeflow live-features --version v5 --start 2026-11-04 --end 2026-12-01 \
+  --horizon 30 --out data/processed/live_nov_30min.parquet
+uv run bikeflow live-features --version v5 --start 2026-11-04 --end 2026-12-01 \
+  --horizon 60 --out data/processed/live_nov_60min.parquet
+# Concatenate October 16-24 and November live files, then retrain and gate:
+uv run bikeflow train-live --version v5_nov_live --targets data/processed/v3 \
+  --live data/processed/live_2026_10-11_30min.parquet --horizon 30 --flow departures \
+  --weather-cache data/raw/weather_ext
+```
+
+The live feature set now includes `is_empty` and `is_full` at issue time in
+addition to bikes, docks, capacity, ratios and renting flag. November gives
+3.58M labelled 30-minute live rows (up from 0.87M); the November holdout gate
+result is in `reports/session-8/REPORT.md`.
+
+### Poisson decision models, shrinkage bins and new feature groups
+
+```sh
+# Calendar/weather groups as before, plus Poisson mean models for scoring,
+# per-hour or per-busy-quantile validation shrinkage, and tuning knobs:
+uv run bikeflow train --version v6 --targets data/processed/v3 \
+  --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 202611 \
+  --feature-groups calendar weather holiday station area daylight school events \
+  --weather-cache data/raw/weather_ext --offset median --shrinkage hour --poisson \
+  --area data/static/station_area_features.csv --events data/events/nyc_events.csv \
+  --trees 1200 --num-leaves 31 --min-child-samples 40 --colsample 0.9 --learning-rate 0.05
+
+# Static neighbourhood features from free, keyless sources (PLUTO, Census ACS,
+# LEHD LODES, TIGER gazetteer, OpenStreetMap via Overpass):
+uv run bikeflow static-features --out data/static/station_area_features.csv
+
+# Major-venue sports schedule (ESPN public JSON; concerts are not in this feed):
+uv run bikeflow events-fetch --out data/events/nyc_events.csv
+```
+
+When `--poisson` is used, `metadata.json` records `decision_model`; the API
+serves the Poisson mean boosters to the scoring layer (risk, probabilities,
+targets) while the L1 boosters remain the MAE reporting models. Legacy model
+directories without `decision_model` keep serving L1 unchanged. New feature
+groups are optional (`daylight` 4, `school` 2, `area` 10, `events` 3) and old
+`v5` metadata still rebuilds the same 27-column matrix.
+
 ## Data sources and interpretation
 
 - [Citi Bike trip data and data-use policy](https://citibikenyc.com/system-data)

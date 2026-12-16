@@ -29,6 +29,16 @@ def main():
         "--mapping", type=Path, default=Path("reports/first-session/station_mapping.csv")
     )
     second.add_argument("--out", type=Path, default=Path("data/processed/session2"))
+    extend = sub.add_parser(
+        "extend-targets", help="Add one new monthly trip archive to an existing target build"
+    )
+    extend.add_argument("--previous", type=Path, required=True)
+    extend.add_argument("--archive", type=Path, required=True)
+    extend.add_argument("--month", required=True, help="Month tag, e.g. 202611")
+    extend.add_argument(
+        "--mapping", type=Path, default=Path("reports/first-session/station_mapping.csv")
+    )
+    extend.add_argument("--out", type=Path, required=True)
     train = sub.add_parser("train", help="Train pooled LightGBM models and compare to baseline")
     train.add_argument("--version", default="v1")
     train.add_argument("--targets", type=Path, default=Path("data/processed/session2"))
@@ -50,7 +60,19 @@ def main():
         help="calendar weather holiday station (defaults from --weather)",
     )
     train.add_argument("--trees", type=int, default=600)
+    train.add_argument("--num-leaves", type=int, default=31)
+    train.add_argument("--min-child-samples", type=int, default=40)
+    train.add_argument("--colsample", type=float, default=0.9)
+    train.add_argument("--learning-rate", type=float, default=0.05)
     train.add_argument("--offset", choices=("mean", "median"), default="mean")
+    train.add_argument(
+        "--shrinkage", choices=("global", "hour", "busy"), default="global"
+    )
+    train.add_argument(
+        "--poisson", action="store_true", help="Also train Poisson mean models for scoring"
+    )
+    train.add_argument("--area", type=Path, default=None, help="Static area features CSV")
+    train.add_argument("--events", type=Path, default=None, help="Event schedule CSV")
     train.add_argument("--no-calibration", action="store_true")
     train.add_argument(
         "--mapping",
@@ -75,6 +97,10 @@ def main():
     train_live.add_argument("--models", type=Path, default=Path("data/models"))
     train_live.add_argument("--horizon", type=int, choices=(30, 60), default=30)
     train_live.add_argument("--flow", choices=("departures", "arrivals"), default="departures")
+    train_live.add_argument(
+        "--weather-cache", type=Path, default=Path("data/raw/weather_ext")
+    )
+    train_live.add_argument("--events", type=Path, default=None)
     weather_fetch = sub.add_parser(
         "weather-fetch", help="Cache historical hourly forecasts for training"
     )
@@ -104,6 +130,101 @@ def main():
     prune.add_argument(
         "--store", default=None, help="store URL (default: BIKEFLOW_DATABASE_URL or SQLite)"
     )
+    static = sub.add_parser(
+        "static-features", help="Build static station area features from free public sources"
+    )
+    static.add_argument(
+        "--mapping",
+        type=Path,
+        default=Path("reports/first-session/station_mapping.csv"),
+    )
+    static.add_argument("--cache", type=Path, default=Path("data/static/sources"))
+    static.add_argument(
+        "--out", type=Path, default=Path("data/static/station_area_features.csv")
+    )
+    rolling = sub.add_parser(
+        "rolling-eval", help="Rolling-origin model evaluation across the year"
+    )
+    rolling.add_argument("--targets", type=Path, default=Path("data/processed/v2"))
+    rolling.add_argument("--folds", type=int, default=6)
+    rolling.add_argument("--val-days", type=int, default=14)
+    rolling.add_argument("--test-days", type=int, default=14)
+    rolling.add_argument("--trees", type=int, default=300)
+    rolling.add_argument("--num-leaves", type=int, default=31)
+    rolling.add_argument("--min-child-samples", type=int, default=40)
+    rolling.add_argument("--colsample", type=float, default=0.9)
+    rolling.add_argument("--learning-rate", type=float, default=0.05)
+    rolling.add_argument("--horizons", nargs="+", type=int, default=[30, 60])
+    rolling.add_argument("--flows", nargs="+", default=["departures", "arrivals"])
+    rolling.add_argument(
+        "--variants",
+        type=Path,
+        default=None,
+        help="JSON list of variant dicts (name, feature_groups, shrinkage, poisson, ...)",
+    )
+    rolling.add_argument("--feature-groups", nargs="+", default=None)
+    rolling.add_argument("--shrinkage", choices=("global", "hour", "busy"), default="global")
+    rolling.add_argument("--offset", choices=("mean", "median"), default="median")
+    rolling.add_argument("--poisson", action="store_true")
+    rolling.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
+    rolling.add_argument("--area", type=Path, default=None)
+    rolling.add_argument("--events", type=Path, default=None)
+    rolling.add_argument(
+        "--mapping",
+        type=Path,
+        default=Path("reports/first-session/station_mapping.csv"),
+    )
+    rolling.add_argument(
+        "--station-fraction",
+        type=float,
+        default=1.0,
+        help="Optional deterministic station screening fraction (default 1.0)",
+    )
+    rolling.add_argument("--out", type=Path, default=None)
+    events = sub.add_parser(
+        "events-fetch", help="Cache major-venue sports schedules for the events feature group"
+    )
+    events.add_argument("--out", type=Path, default=Path("data/events/nyc_events.csv"))
+    cold = sub.add_parser(
+        "cold-start-eval", help="Evaluate variants on stations withheld entirely from training"
+    )
+    cold.add_argument("--targets", type=Path, default=Path("data/processed/v2"))
+    cold.add_argument("--folds", type=int, default=3)
+    cold.add_argument("--horizon", type=int, choices=(30, 60), default=30)
+    cold.add_argument("--flow", choices=("departures", "arrivals"), default="departures")
+    cold.add_argument("--holdout-fraction", type=float, default=0.15)
+    cold.add_argument("--station-fraction", type=float, default=1.0)
+    cold.add_argument("--trees", type=int, default=50)
+    cold.add_argument("--val-days", type=int, default=14)
+    cold.add_argument("--test-days", type=int, default=14)
+    cold.add_argument("--min-train-days", type=int, default=120)
+    cold.add_argument("--variants", type=Path, default=None)
+    cold.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
+    cold.add_argument("--area", type=Path, default=None)
+    cold.add_argument("--events", type=Path, default=None)
+    cold.add_argument(
+        "--mapping",
+        type=Path,
+        default=Path("reports/first-session/station_mapping.csv"),
+    )
+    cold.add_argument("--out", type=Path, default=None)
+    warning = sub.add_parser(
+        "warning-eval", help="Warning precision/recall/lead metrics vs archived snapshots"
+    )
+    warning.add_argument("--models", type=Path, default=Path("data/models"))
+    warning.add_argument("--version", default="v5")
+    warning.add_argument("--data-dir", type=Path, default=Path("data"))
+    warning.add_argument("--start", required=True)
+    warning.add_argument("--end", required=True)
+    warning.add_argument("--horizon", type=int, choices=(30, 60), default=30)
+    warning.add_argument("--sample-minutes", type=int, default=10)
+    warning.add_argument("--window-chunk", type=int, default=100)
+    warning.add_argument("--max-windows", type=int, default=None)
+    warning.add_argument("--topk", nargs="+", type=int, default=[10, 20, 50])
+    warning.add_argument(
+        "--weather-cache", type=Path, default=Path("data/raw/weather_ext")
+    )
+    warning.add_argument("--out", type=Path, default=None)
     serve = sub.add_parser("serve", help="Serve forecasts and the ranked queue")
     serve.add_argument("--version", default="v1")
     serve.add_argument("--models", type=Path, default=Path("data/models"))
@@ -135,6 +256,13 @@ def main():
                 default=str,
             )
         )
+    if args.command == "extend-targets":
+        from .incremental import extend_targets
+
+        manifest = extend_targets(
+            args.previous, args.archive, args.mapping, args.out, args.month
+        )
+        print(json.dumps({"months": len(manifest["months"]), "out": str(args.out)}, indent=2))
     if args.command == "train":
         from .model import run_training
 
@@ -152,6 +280,16 @@ def main():
                     trees=args.trees,
                     offset_statistic=args.offset,
                     calibrate=not args.no_calibration,
+                    shrinkage=args.shrinkage,
+                    poisson=args.poisson,
+                    area_path=args.area,
+                    events_path=args.events,
+                    extra_params={
+                        "num_leaves": args.num_leaves,
+                        "min_child_samples": args.min_child_samples,
+                        "colsample_bytree": args.colsample,
+                        "learning_rate": args.learning_rate,
+                    },
                 ),
                 indent=2,
                 default=str,
@@ -214,6 +352,9 @@ def main():
                     args.version,
                     args.horizon,
                     args.flow,
+                    weather_cache=args.weather_cache,
+                    event_path=args.events,
+                    data_dir=args.data_dir,
                 ),
                 indent=2,
                 default=str,
@@ -231,6 +372,96 @@ def main():
         days = default_retention_days() if args.days is None else args.days
         deleted = store.prune_predictions(days)
         print(json.dumps({"deleted": deleted, "retention_days": days}))
+    if args.command == "static-features":
+        from .static_data import build_area_features
+
+        frame = build_area_features(args.mapping, args.cache, args.out)
+        print(json.dumps({"rows": len(frame), "out": str(args.out)}, indent=2))
+    if args.command == "rolling-eval":
+        from .evaluate import rolling_evaluate
+
+        if args.variants is not None:
+            variants = json.loads(args.variants.read_text())
+        else:
+            variants = [
+                {
+                    "name": "default",
+                    "feature_groups": args.feature_groups
+                    or ["calendar", "weather", "holiday", "station"],
+                    "shrinkage": args.shrinkage,
+                    "poisson": args.poisson,
+                    "offset_statistic": args.offset,
+                    "trees": args.trees,
+                    "params": {
+                        "num_leaves": args.num_leaves,
+                        "min_child_samples": args.min_child_samples,
+                        "colsample_bytree": args.colsample,
+                        "learning_rate": args.learning_rate,
+                    },
+                }
+            ]
+        report = rolling_evaluate(
+            args.targets,
+            mapping_path=args.mapping,
+            variants=variants,
+            folds=args.folds,
+            val_days=args.val_days,
+            test_days=args.test_days,
+            horizons=args.horizons,
+            flows=args.flows,
+            weather_cache=args.weather_cache,
+            area_path=args.area,
+            events_path=args.events,
+            out_path=args.out,
+            trees_override=args.trees if args.variants is None else None,
+            station_fraction=args.station_fraction,
+        )
+        print(json.dumps({v: list(d["horizons"]) for v, d in report["variants"].items()}, indent=2))
+    if args.command == "cold-start-eval":
+        from .evaluate import cold_start_evaluate
+
+        variants = json.loads(args.variants.read_text()) if args.variants else None
+        report = cold_start_evaluate(
+            args.targets,
+            mapping_path=args.mapping,
+            variants=variants,
+            folds=args.folds,
+            horizon=args.horizon,
+            flow=args.flow,
+            holdout_fraction=args.holdout_fraction,
+            trees=args.trees,
+            val_days=args.val_days,
+            test_days=args.test_days,
+            min_train_days=args.min_train_days,
+            weather_cache=args.weather_cache,
+            area_path=args.area,
+            events_path=args.events,
+            out_path=args.out,
+            station_fraction=args.station_fraction,
+        )
+        print(json.dumps(report["variants"], indent=2, default=str))
+    if args.command == "events-fetch":
+        from .events_data import fetch_espn_events
+
+        frame = fetch_espn_events(args.out)
+        print(json.dumps({"rows": len(frame), "out": str(args.out)}, indent=2))
+    if args.command == "warning-eval":
+        from .warning_eval import evaluate_warnings
+
+        result = evaluate_warnings(
+            args.models / args.version,
+            args.data_dir,
+            args.start,
+            args.end,
+            horizon=args.horizon,
+            sample_minutes=args.sample_minutes,
+            weather_cache=args.weather_cache,
+            out_path=args.out,
+            max_windows=args.max_windows,
+            topk=tuple(args.topk),
+            window_chunk=args.window_chunk,
+        )
+        print(json.dumps(result, indent=2, default=str))
     if args.command == "serve":
         import uvicorn
 

@@ -6,11 +6,11 @@ time and it matters: a station with zero bikes cannot record departures, so the
 label itself is censored by availability.
 
 The correction model is additive on top of the calendar forecast and is only
-promoted when it beats that forecast on a held-out slice of the overlap. The
-snapshot archive and the trip archive do not overlap yet (snapshots start
-2026-11-12, trips end 2026-10-31), so ``train_live_correction`` refuses to fit
-rather than training on nothing: the feature side is built now, and the model
-trains the day the next monthly trip archive lands.
+promoted when it beats that forecast on a held-out slice of the overlap. It is
+retrained whenever enough new labelled snapshot/trip overlap arrives; the live
+features include explicit ``is_empty`` and ``is_full`` flags alongside the bike
+and dock ratios, all built from the archived snapshots the same way serving
+builds them from the current snapshot.
 """
 
 from __future__ import annotations
@@ -27,7 +27,8 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from .model import add_features, feature_columns
+from .features import build as features_build
+from .features import feature_columns
 from .progress import log
 
 POLL_NAME = re.compile(r"^(\d{8}T\d{12})Z-")
@@ -38,6 +39,8 @@ LIVE_FEATURES = [
     "bike_ratio",
     "dock_ratio",
     "is_renting",
+    "is_empty",
+    "is_full",
 ]
 # The calendar forecast is a feature, not a target: the correction learns
 # whether the level is too high or too low, and the station code lets it learn
@@ -122,6 +125,8 @@ def build_live_features(data_dir, start, end, horizon, station_codes):
         "bike_ratio": [],
         "dock_ratio": [],
         "is_renting": [],
+        "is_empty": [],
+        "is_full": [],
     }
     unusable = 0
     corrupt = 0
@@ -162,11 +167,13 @@ def build_live_features(data_dir, start, end, horizon, station_codes):
                 columns["bike_ratio"].append(ratio)
                 columns["dock_ratio"].append(dock_ratio)
                 columns["is_renting"].append(int(bool(station.get("is_renting"))))
+                columns["is_empty"].append(int(bikes == 0))
+                columns["is_full"].append(int(docks == 0))
         if number % 48 == 0:
             log(f"Live: parsed {number:,}/{len(chosen):,} polls, {len(columns['bikes']):,} rows")
     frame = pd.DataFrame(columns)
     frame["station_code"] = frame.station_code.astype("int32")
-    for name in ("bikes", "docks", "capacity", "is_renting"):
+    for name in ("bikes", "docks", "capacity", "is_renting", "is_empty", "is_full"):
         frame[name] = frame[name].astype("int32")
     for name in ("bike_ratio", "dock_ratio"):
         frame[name] = frame[name].astype("float32")
@@ -179,21 +186,65 @@ def build_live_features(data_dir, start, end, horizon, station_codes):
     return frame.sort_values(["station_code", "window_start_utc"]).reset_index(drop=True)
 
 
+def _context_from_metadata(metadata):
+    station_context = metadata.get("station_context")
+    if not station_context:
+        return None
+    columns = metadata.get("station_columns") or ["latitude", "longitude", "neighbours_500m"]
+    frame = pd.DataFrame(
+        [(int(code), *values) for code, values in station_context.items()],
+        columns=["station_code", *columns],
+    )
+    for name in columns:
+        if name != "neighbours_500m":
+            frame[name] = pd.to_numeric(frame[name], errors="coerce")
+    return frame
+
+
 def _calendar_prediction(frame, models_dir, horizon, flow):
-    """The deployed calendar forecast (booster plus offset) and the offset alone."""
-    booster = lgb.Booster(model_file=str(Path(models_dir) / f"{horizon}min_{flow}.txt"))
-    table = np.load(Path(models_dir) / f"{horizon}min_{flow}_base.npy")
+    """The deployed forecast used by scoring, and the historical offset alone."""
+    models_dir = Path(models_dir)
+    metadata_path = models_dir / "metadata.json"
+    metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
+    features = metadata.get("feature_columns") or feature_columns()
+    table = np.load(models_dir / f"{horizon}min_{flow}_base.npy")
     slot = (
         frame.minute_slot.to_numpy(np.int64) // 30
         if horizon == 30
         else frame.hour.to_numpy(np.int64)
     )
     key = frame.station_code.to_numpy(np.int64) * 336 + frame.weekday.to_numpy(np.int64) * 48 + slot
-    raw = booster.predict(frame[feature_columns()])
     # Unseen stations have no key of their own; the table's tail holds the
     # global mean, and the index is clamped for the same reason.
     base = table[np.minimum(key, len(table) - 1)]
-    return raw + base, base
+    decision = (
+        (metadata.get("decision_model") or {})
+        .get("models", {})
+        .get(f"{horizon}min", {})
+        .get(flow)
+    )
+    if decision:
+        decision_path = models_dir / decision["model_file"]
+        decision_base_path = models_dir / decision["base_file"]
+        if decision_path.exists() and decision_base_path.exists():
+            decision_booster = lgb.Booster(model_file=str(decision_path))
+            decision_table = np.load(decision_base_path)
+            decision_base = decision_table[np.minimum(key, len(decision_table) - 1)]
+            raw = np.asarray(decision_base, dtype=np.float64) * np.exp(
+                decision_booster.predict(frame[features], raw_score=True)
+            )
+            return raw, base
+    booster = lgb.Booster(model_file=str(models_dir / f"{horizon}min_{flow}.txt"))
+    raw = booster.predict(frame[features])
+    calibration = (metadata.get("calibration") or {}).get(f"{horizon}min", {}).get(flow, 1.0)
+    from .model import calibration_weight
+
+    weight = calibration_weight(
+        calibration,
+        hours=frame.hour.to_numpy(np.int64) if "hour" in frame else None,
+        base=base,
+    )
+    return base + weight * raw, base
 
 
 def train_live_correction(
@@ -206,6 +257,9 @@ def train_live_correction(
     params=None,
     min_rows=MIN_ROWS,
     min_windows=MIN_WINDOWS,
+    weather_cache=Path("data/raw/weather_ext"),
+    event_path=None,
+    data_dir=Path("data"),
 ):
     """Fit the additive correction on the labelled overlap, and gate it.
 
@@ -215,8 +269,15 @@ def train_live_correction(
     """
     version_dir = Path(models_dir) / version
     metadata = json.loads((version_dir / "metadata.json").read_text())
+    feature_groups = metadata.get("feature_groups") or ["calendar"]
     codes = metadata["station_codes"]
     live = pd.read_parquet(live_path)
+    # Older feature files predate the explicit empty/full flags; derive them
+    # in memory so archived overlaps stay usable without rewriting raw data.
+    if "is_empty" not in live:
+        live["is_empty"] = (live["bikes"].fillna(0) == 0).astype("int32")
+    if "is_full" not in live:
+        live["is_full"] = (live["docks"].fillna(0) == 0).astype("int32")
     targets = pd.read_parquet(
         Path(targets_dir) / f"targets_{horizon}min",
         columns=["station_id", "window_start_utc", flow],
@@ -239,7 +300,33 @@ def train_live_correction(
             "archive. The next monthly trip archive creates the overlap; until "
             "then this model cannot be fitted on real targets."
         )
-    merged = add_features(merged.copy())
+    context = _context_from_metadata(metadata)
+    weather_frame = None
+    if "weather" in feature_groups:
+        from .weather import load as load_weather
+
+        weather_frame = load_weather(
+            str(merged.window_start_utc.min().date()),
+            str((merged.window_start_utc.max() + pd.Timedelta(days=1)).date()),
+            weather_cache,
+        )
+    events_frame = None
+    if "events" in feature_groups:
+        from .features import load_events
+
+        source = (metadata.get("events") or {}).get("source")
+        for candidate in (event_path, source, Path(data_dir) / "events" / "nyc_events.csv"):
+            if candidate and Path(candidate).exists():
+                events_frame = load_events(candidate)
+                break
+        events_frame = load_events(None) if events_frame is None else events_frame
+    merged = features_build(
+        merged,
+        feature_groups,
+        weather=weather_frame,
+        context=context,
+        events=events_frame,
+    )
     merged["calendar"], merged["baseline"] = _calendar_prediction(
         merged, version_dir, horizon, flow
     )
@@ -362,6 +449,7 @@ def serving_features(frame, states):
     state row by the API when it reads the poll.
     """
     bikes, docks, sizes, ratios, dock_ratios, renting = [], [], [], [], [], []
+    empties, fulls = [], []
     for station_id in frame.station_id:
         state = states.get(station_id, {})
         available = int(state.get("num_bikes_available") or 0)
@@ -373,10 +461,14 @@ def serving_features(frame, states):
         ratios.append(available / size if size else 0.0)
         dock_ratios.append(free / size if size else 0.0)
         renting.append(int(bool(state.get("is_renting"))))
+        empties.append(int(available == 0))
+        fulls.append(int(free == 0))
     frame["bikes"] = np.asarray(bikes, dtype="int32")
     frame["docks"] = np.asarray(docks, dtype="int32")
     frame["capacity"] = np.asarray(sizes, dtype="int32")
     frame["bike_ratio"] = np.asarray(ratios, dtype="float32")
     frame["dock_ratio"] = np.asarray(dock_ratios, dtype="float32")
     frame["is_renting"] = np.asarray(renting, dtype="int32")
+    frame["is_empty"] = np.asarray(empties, dtype="int32")
+    frame["is_full"] = np.asarray(fulls, dtype="int32")
     return frame
