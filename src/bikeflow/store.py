@@ -76,15 +76,15 @@ CREATE TABLE IF NOT EXISTS predictions (
     station_id TEXT NOT NULL,
     model_version TEXT NOT NULL,
     snapshot_poll_id TEXT,
-    departures REAL NOT NULL,
-    arrivals REAL NOT NULL,
-    warning_score REAL,
+    departures {real} NOT NULL,
+    arrivals {real} NOT NULL,
+    warning_score {real},
     recommendation TEXT
 )"""
 SQLITE_SCHEMA = (
     POLLS_SCHEMA,
     "CREATE TABLE IF NOT EXISTS errors (retrieved_at TEXT NOT NULL, message TEXT NOT NULL)",
-    PREDICTIONS_TABLE.format(identity="INTEGER PRIMARY KEY AUTOINCREMENT"),
+    PREDICTIONS_TABLE.format(identity="INTEGER PRIMARY KEY AUTOINCREMENT", real="REAL"),
     "CREATE INDEX IF NOT EXISTS predictions_issued_at ON predictions(issued_at)",
     "CREATE INDEX IF NOT EXISTS predictions_snapshot ON predictions(snapshot_poll_id)",
     "CREATE INDEX IF NOT EXISTS predictions_window "
@@ -93,7 +93,9 @@ SQLITE_SCHEMA = (
 POSTGRES_SCHEMA = (
     POLLS_SCHEMA,
     "CREATE TABLE IF NOT EXISTS errors (retrieved_at TEXT NOT NULL, message TEXT NOT NULL)",
-    PREDICTIONS_TABLE.format(identity="SERIAL PRIMARY KEY"),
+    # DOUBLE PRECISION: PostgreSQL REAL (float4) raises "value out of range:
+    # underflow" for legitimate near-zero risk scores and flow forecasts.
+    PREDICTIONS_TABLE.format(identity="SERIAL PRIMARY KEY", real="DOUBLE PRECISION"),
     "CREATE INDEX IF NOT EXISTS predictions_issued_at ON predictions(issued_at)",
     "CREATE INDEX IF NOT EXISTS predictions_snapshot ON predictions(snapshot_poll_id)",
     "CREATE INDEX IF NOT EXISTS predictions_window "
@@ -249,6 +251,21 @@ class Store:
             else:
                 for statement in statements:
                     conn.execute(statement)
+                # Existing deployments may still have REAL (float4) columns
+                # from before the DOUBLE PRECISION fix.
+                narrow = [
+                    row["column_name"]
+                    for row in conn.execute(
+                        "SELECT column_name, data_type FROM information_schema.columns "
+                        "WHERE table_name = 'predictions' AND data_type = 'real'"
+                    ).fetchall()
+                    if row["column_name"] in ("departures", "arrivals", "warning_score")
+                ]
+                if narrow:
+                    conn.execute(
+                        "ALTER TABLE predictions "
+                        + ", ".join(f"ALTER COLUMN {name} TYPE DOUBLE PRECISION" for name in narrow)
+                    )
                 conn.execute(
                     """DELETE FROM predictions a USING predictions b
                        WHERE a.id < b.id
