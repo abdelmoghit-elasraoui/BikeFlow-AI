@@ -1004,3 +1004,41 @@ resolved. Commit hashes refer to the `main` branch.
   `reports/session-7/REPORT.md`.
 - Next: Sprint 3 (JWT/roles, rate limits, validation, warning-quality
   evaluation); Sprint 4 (Docker, CI/CD, object storage, MLflow, drift).
+
+### 11.5 Sprint 3 modelling branch (`feat/model-improvements`, 16 December 2026)
+
+On a separate branch (not deployed; `main` stays on `v5`) the modelling,
+evaluation and feature work proposed in the review was implemented:
+
+- **Rolling-origin evaluation**: `bikeflow rolling-eval` trains variants on six
+  chronological folds with 14-day validation/test windows, shared fold feature
+  builds and offsets, and reports per-fold/aggregate MAE, bias, busy50 and
+  quiet25 slices. `bikeflow cold-start-eval` scores variants on stations
+  withheld entirely from training to test area-feature transfer.
+- **Warning-quality evaluation**: `bikeflow warning-eval` uses archived GBFS
+  snapshots for issue state and observed empty/full events within the horizon,
+  distinguishes stations already failed at issue from newly failing stations,
+  and reports precision/recall/F1, calibration, per-window top-K precision,
+  recall and lift, and a naive current-imbalance baseline.
+- **November overlap**: downloaded `202611-citibike-tripdata.zip`; extended
+  targets incrementally to `data/processed/v3` (43.3M 30-min rows through 1
+  December 2026); built October + November live features (3.58M 30-min rows)
+  and retrained the live-state correction with `is_empty`/`is_full` features.
+  The November holdout gate enabled 3 of 4 flows but with small gains
+  (30-min departures −0.19%; 30-min arrivals +0.39%; 60-min +1.9%/+1.85%).
+- **Decision-layer models**: optional LightGBM Poisson boosters trained with
+  the per-key offset as `init_score`; `metadata.json` records `decision_model`
+  and the API uses Poisson means for scoring while L1 models stay the MAE
+  report. Legacy artifacts without `decision_model` serve unchanged.
+- **Shrinkage bins**: validation-fitted global, per-hour and per-busy-quartile
+  shrinkage weights with sparse-bin fallback (`--shrinkage hour|busy`).
+- **New optional feature groups**: `daylight` (4 features), `school` (2, NYC
+  DOE calendar), `area` (10 static features from PLUTO, Census Reporter ACS,
+  LEHD LODES, TIGER gazetteer and OpenStreetMap via Overpass) and `events`
+  (3, ESPN sports schedules for four major venues; concerts not included).
+  `station` stays the original 3 columns so old metadata rebuilds identically.
+- **Tuning knobs**: `--num-leaves`, `--min-child-samples`, `--colsample`,
+  `--learning-rate`.
+
+Full numbers and limitations: `reports/session-8/REPORT.md`. Tests: 77 passed,
+6 skipped; `ruff check src tests` passes.

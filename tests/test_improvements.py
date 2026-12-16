@@ -402,6 +402,7 @@ def test_warning_eval_builds_outcomes_and_metrics(tiny_dataset, tmp_path):
         horizon=30,
         sample_minutes=10,
         out_path=tmp_path / "warn.json",
+        window_chunk=2,
     )
     assert result["rows"] == 8
     assert result["windows"] == 4

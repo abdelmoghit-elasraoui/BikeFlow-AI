@@ -218,6 +218,7 @@ def main():
     warning.add_argument("--end", required=True)
     warning.add_argument("--horizon", type=int, choices=(30, 60), default=30)
     warning.add_argument("--sample-minutes", type=int, default=10)
+    warning.add_argument("--window-chunk", type=int, default=100)
     warning.add_argument("--max-windows", type=int, default=None)
     warning.add_argument("--topk", nargs="+", type=int, default=[10, 20, 50])
     warning.add_argument(
@@ -458,6 +459,7 @@ def main():
             out_path=args.out,
             max_windows=args.max_windows,
             topk=tuple(args.topk),
+            window_chunk=args.window_chunk,
         )
         print(json.dumps(result, indent=2, default=str))
     if args.command == "serve":

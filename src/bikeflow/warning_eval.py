@@ -14,6 +14,7 @@ or before the target window, matching the serving feature definition.
 from __future__ import annotations
 
 import bisect
+import gc
 import json
 from pathlib import Path
 
@@ -63,15 +64,23 @@ def build_availability_outcomes(
     horizon=30,
     sample_minutes=10,
     max_windows=None,
+    windows=None,
 ):
-    """Build issue-state + observed empty/full outcomes per station/window."""
+    """Build issue-state + observed empty/full outcomes per station/window.
+
+    Rows are accumulated in compact numpy arrays instead of dictionaries: a
+    full November run is ~3M station-windows, which would otherwise exhaust a
+    3GB VPS.
+    """
     data_dir = Path(data_dir)
-    windows = _window_starts(start, end, horizon)
+    if windows is None:
+        windows = _window_starts(start, end, horizon)
+    else:
+        windows = pd.DatetimeIndex(windows)
     if max_windows is not None:
         windows = windows[: int(max_windows)]
     if len(windows) == 0:
         raise ValueError("Empty window range")
-    # Include polls through one horizon after the last target window.
     search_end = windows[-1] + pd.Timedelta(minutes=horizon + 1)
     polls = live_list_polls(data_dir, windows[0], search_end + pd.Timedelta(days=1))
     if not polls:
@@ -109,12 +118,28 @@ def build_availability_outcomes(
                 "is_renting": int(bool(row.get("is_renting"))),
                 "is_returning": int(bool(row.get("is_returning"))),
             }
-        if len(cache) > 300:
+        if len(cache) > 60:
             cache.pop(next(iter(cache)))
         cache[index] = states
         return states
 
-    rows = []
+    columns = {
+        "station_code": [],
+        "window_index": [],
+        "bikes": [],
+        "docks": [],
+        "capacity": [],
+        "bike_ratio": [],
+        "dock_ratio": [],
+        "is_renting": [],
+        "is_empty": [],
+        "is_full": [],
+        "went_empty": [],
+        "went_full": [],
+        "new_empty": [],
+        "new_full": [],
+    }
+    total_rows = 0
     for number, window in enumerate(windows, 1):
         issue_index = bisect.bisect_right(times, window.to_pydatetime()) - 1
         if issue_index < 0:
@@ -133,6 +158,10 @@ def build_availability_outcomes(
                 outcome_indices.append(index)
             sample += pd.Timedelta(minutes=sample_minutes)
         outcome_states = [poll_state(index) for index in outcome_indices]
+        window_index = number - 1
+        codes, bikes_list, docks_list, cap_list = [], [], [], []
+        rent_list, empty_list, full_list = [], [], []
+        went_empty_list, went_full_list, new_empty_list, new_full_list = [], [], [], []
         for code, state in issue_states.items():
             if not _eligible_issue(state):
                 continue
@@ -143,47 +172,70 @@ def build_availability_outcomes(
             went_full = False
             for future in outcome_states:
                 next_state = future.get(code)
-                if not next_state or not next_state.get("is_installed") or not next_state.get("is_renting"):
+                if (
+                    not next_state
+                    or not next_state.get("is_installed")
+                    or not next_state.get("is_renting")
+                ):
                     continue
                 if next_state["bikes"] == 0:
                     went_empty = True
                 if next_state["docks"] == 0:
                     went_full = True
-            rows.append(
-                {
-                    "station_code": int(code),
-                    "window_start_utc": window,
-                    "bikes": bikes,
-                    "docks": docks,
-                    "capacity": capacity,
-                    "bike_ratio": bikes / capacity if capacity else 0.0,
-                    "dock_ratio": docks / capacity if capacity else 0.0,
-                    "is_renting": int(state["is_renting"]),
-                    "is_empty": int(bikes == 0),
-                    "is_full": int(docks == 0),
-                    "went_empty": bool(went_empty),
-                    "went_full": bool(went_full),
-                    "new_empty": bool(went_empty and bikes > 0),
-                    "new_full": bool(went_full and docks > 0),
-                }
+            codes.append(code)
+            bikes_list.append(bikes)
+            docks_list.append(docks)
+            cap_list.append(capacity)
+            rent_list.append(int(state["is_renting"]))
+            empty_list.append(int(bikes == 0))
+            full_list.append(int(docks == 0))
+            went_empty_list.append(went_empty)
+            went_full_list.append(went_full)
+            new_empty_list.append(went_empty and bikes > 0)
+            new_full_list.append(went_full and docks > 0)
+        count = len(codes)
+        if count:
+            columns["station_code"].append(np.asarray(codes, dtype=np.int32))
+            columns["window_index"].append(np.full(count, window_index, dtype=np.int32))
+            columns["bikes"].append(np.asarray(bikes_list, dtype=np.int32))
+            columns["docks"].append(np.asarray(docks_list, dtype=np.int32))
+            columns["capacity"].append(np.asarray(cap_list, dtype=np.int32))
+            columns["bike_ratio"].append(
+                np.asarray(bikes_list, dtype=np.float32)
+                / np.maximum(np.asarray(cap_list, dtype=np.float32), 1.0)
             )
+            columns["dock_ratio"].append(
+                np.asarray(docks_list, dtype=np.float32)
+                / np.maximum(np.asarray(cap_list, dtype=np.float32), 1.0)
+            )
+            columns["is_renting"].append(np.asarray(rent_list, dtype=np.int8))
+            columns["is_empty"].append(np.asarray(empty_list, dtype=np.int8))
+            columns["is_full"].append(np.asarray(full_list, dtype=np.int8))
+            columns["went_empty"].append(np.asarray(went_empty_list, dtype=bool))
+            columns["went_full"].append(np.asarray(went_full_list, dtype=bool))
+            columns["new_empty"].append(np.asarray(new_empty_list, dtype=bool))
+            columns["new_full"].append(np.asarray(new_full_list, dtype=bool))
+            total_rows += count
         if number % 500 == 0:
             log(
                 f"Warning: parsed {number:,}/{len(windows):,} windows, "
-                f"{len(rows):,} station-window outcomes"
+                f"{total_rows:,} station-window outcomes"
             )
-    frame = pd.DataFrame(rows)
-    if not frame.empty:
-        frame["window_start_utc"] = pd.to_datetime(frame.window_start_utc, utc=True)
-        frame["station_code"] = frame.station_code.astype("int32")
+    if total_rows == 0:
+        return pd.DataFrame()
+    arrays = {name: np.concatenate(values) for name, values in columns.items()}
+    window_values = windows.take(arrays.pop("window_index"))
+    frame = pd.DataFrame(arrays)
+    frame.insert(0, "window_start_utc", window_values)
+    frame["station_code"] = frame.station_code.astype("int32")
+    frame["window_start_utc"] = pd.to_datetime(frame.window_start_utc, utc=True)
     log(
         f"Warning: {len(frame):,} station-window outcomes, "
-        f"{frame.window_start_utc.nunique() if len(frame) else 0:,} windows, "
-        f"{frame.went_empty.mean() * 100 if len(frame) else 0:.1f}% empty, "
-        f"{frame.went_full.mean() * 100 if len(frame) else 0:.1f}% full"
+        f"{frame.window_start_utc.nunique():,} windows, "
+        f"{frame.went_empty.mean() * 100:.1f}% empty, "
+        f"{frame.went_full.mean() * 100:.1f}% full"
     )
     return frame
-
 
 def _load_model_bundle(models_dir, data_dir):
     models_dir = Path(models_dir)
@@ -265,91 +317,122 @@ def _load_model_bundle(models_dir, data_dir):
     }
 
 
-def score_outcomes(outcomes, bundle, weather_frame, horizon):
-    """Run the serving model on each (station, window) issue state."""
+def score_outcomes(outcomes, bundle, weather_frame, horizon, chunk_size=250_000):
+    """Run the serving model on each (station, window) issue state.
+
+    Feature building and inference run in row chunks so a 3M-row November
+    archive does not need the whole feature matrix in RAM at once.
+    """
     metadata = bundle["metadata"]
-    frame = outcomes[["station_code", "window_start_utc"]].copy()
-    frame = features_build(
-        frame,
-        bundle["feature_groups"],
-        weather=weather_frame,
-        context=bundle["context"],
-        events=bundle["events"],
-    )
-    slot = (
-        frame.minute_slot.to_numpy(np.int64) // 30 if horizon == 30 else frame.hour.to_numpy(np.int64)
-    )
-    key = (
-        frame.station_code.to_numpy(np.int64) * 336
-        + frame.weekday.to_numpy(np.int64) * 48
-        + slot
-    )
     calibration = metadata.get("calibration", {})
     features = bundle["model_features"]
-    predictions = {}
-    for flow in ("departures", "arrivals"):
-        decision = bundle["decision_models"].get((horizon, flow))
-        if decision is not None:
-            table = bundle["decision_tables"][(horizon, flow)]
-            raw = poisson_predict(decision, frame, features, table[key])
-        else:
-            booster = bundle["l1_models"].get((horizon, flow))
-            table = bundle["base_tables"].get((horizon, flow))
-            if booster is None:
-                raise ValueError(f"No trained model for {horizon}min {flow}")
-            cal_entry = calibration.get(f"{horizon}min", {}).get(flow, 1.0)
-            weight = calibration_weight(
-                cal_entry, hours=frame.hour.to_numpy(np.int64), base=table[key] if table is not None else None
-            )
-            raw = (table[key] if table is not None else 0.0) + weight * booster.predict(frame[features])
-        correction = bundle["live_models"].get((horizon, flow))
-        if correction is not None:
-            for name in (
+    parts = []
+    total = len(outcomes)
+    for start in range(0, total, chunk_size):
+        chunk = outcomes.iloc[start : start + chunk_size].reset_index(drop=True)
+        frame = chunk[["station_code", "window_start_utc"]].copy()
+        frame = features_build(
+            frame,
+            bundle["feature_groups"],
+            weather=weather_frame,
+            context=bundle["context"],
+            events=bundle["events"],
+        )
+        slot = (
+            frame.minute_slot.to_numpy(np.int64) // 30
+            if horizon == 30
+            else frame.hour.to_numpy(np.int64)
+        )
+        key = (
+            frame.station_code.to_numpy(np.int64) * 336
+            + frame.weekday.to_numpy(np.int64) * 48
+            + slot
+        )
+        predictions = {}
+        for flow in ("departures", "arrivals"):
+            decision = bundle["decision_models"].get((horizon, flow))
+            if decision is not None:
+                table = bundle["decision_tables"][(horizon, flow)]
+                raw = poisson_predict(decision, frame, features, table[key])
+            else:
+                booster = bundle["l1_models"].get((horizon, flow))
+                table = bundle["base_tables"].get((horizon, flow))
+                if booster is None:
+                    raise ValueError(f"No trained model for {horizon}min {flow}")
+                cal_entry = calibration.get(f"{horizon}min", {}).get(flow, 1.0)
+                weight = calibration_weight(
+                    cal_entry,
+                    hours=frame.hour.to_numpy(np.int64),
+                    base=table[key] if table is not None else None,
+                )
+                raw = (table[key] if table is not None else 0.0) + weight * booster.predict(
+                    frame[features]
+                )
+            correction = bundle["live_models"].get((horizon, flow))
+            if correction is not None:
+                for name in (
+                    "bikes",
+                    "docks",
+                    "capacity",
+                    "bike_ratio",
+                    "dock_ratio",
+                    "is_renting",
+                    "is_empty",
+                    "is_full",
+                ):
+                    frame[name] = chunk[name].to_numpy()
+                frame["calendar"] = raw
+                raw = raw + correction["booster"].predict(frame[correction["features"]])
+            predictions[flow] = np.maximum(0.0, raw)
+        states = [
+            {
+                "num_bikes_available": int(b),
+                "num_docks_available": int(d),
+                "capacity": int(c),
+            }
+            for b, d, c in zip(chunk.bikes, chunk.docks, chunk.capacity)
+        ]
+        assessments = assess_stations(
+            states,
+            predictions["departures"].tolist(),
+            predictions["arrivals"].tolist(),
+        )
+        index = slice(start, min(start + chunk_size, total))
+        part = outcomes.iloc[index][
+            [
+                "window_start_utc",
+                "station_code",
                 "bikes",
                 "docks",
                 "capacity",
-                "bike_ratio",
-                "dock_ratio",
-                "is_renting",
                 "is_empty",
                 "is_full",
-            ):
-                frame[name] = outcomes[name].to_numpy()
-            frame["calendar"] = raw
-            raw = raw + correction["booster"].predict(frame[correction["features"]])
-        predictions[flow] = np.maximum(0.0, raw)
-    states = [
-        {
-            "num_bikes_available": int(b),
-            "num_docks_available": int(d),
-            "capacity": int(c),
-        }
-        for b, d, c in zip(outcomes.bikes, outcomes.docks, outcomes.capacity)
-    ]
-    assessments = assess_stations(
-        states,
-        predictions["departures"].tolist(),
-        predictions["arrivals"].tolist(),
-    )
-    out = outcomes.copy()
-    out["forecast_departures"] = predictions["departures"]
-    out["forecast_arrivals"] = predictions["arrivals"]
-    for field in (
-        "risk_score",
-        "p_empty",
-        "p_full",
-        "expected_bikes_shortfall",
-        "expected_docks_shortfall",
-        "target_bikes",
-        "suggested_bikes",
-        "imbalance_ratio",
-        "priority_score",
-        "recommendation",
-        "state",
-    ):
-        out[field] = [assessment[field] for assessment in assessments]
-    return out
-
+                "went_empty",
+                "went_full",
+            ]
+        ].copy()
+        if "new_empty" in outcomes:
+            part["new_empty"] = outcomes.iloc[index]["new_empty"].to_numpy()
+            part["new_full"] = outcomes.iloc[index]["new_full"].to_numpy()
+        else:
+            part["new_empty"] = part.went_empty & (part.bikes > 0)
+            part["new_full"] = part.went_full & (part.docks > 0)
+        part["forecast_departures"] = predictions["departures"].astype("float32")
+        part["forecast_arrivals"] = predictions["arrivals"].astype("float32")
+        for field, dtype in (
+            ("risk_score", "float32"),
+            ("p_empty", "float32"),
+            ("p_full", "float32"),
+            ("priority_score", "float32"),
+            ("state", None),
+        ):
+            values = [assessment[field] for assessment in assessments]
+            part[field] = pd.Series(values, dtype=dtype) if dtype else values
+        parts.append(part)
+        log(f"Warning: scored {min(start + chunk_size, total):,}/{total:,} rows")
+    scored = pd.concat(parts, ignore_index=True)
+    scored["state"] = pd.Categorical(scored["state"])
+    return scored
 
 def _topk_metrics(frame, score_column, event_column, topk):
     """Per-window top-K precision/lift for a ranking score vs observed events."""
@@ -442,32 +525,55 @@ def evaluate_warnings(
     out_path=None,
     max_windows=None,
     topk=(10, 20, 50),
+    window_chunk=100,
 ):
     bundle = _load_model_bundle(models_dir, data_dir)
     station_codes = bundle["metadata"].get("station_codes", {})
-    outcomes = build_availability_outcomes(
-        data_dir,
-        station_codes,
-        start,
-        end,
-        horizon=horizon,
-        sample_minutes=sample_minutes,
-        max_windows=max_windows,
-    )
-    if outcomes.empty:
-        raise ValueError("No outcomes produced from the archived snapshots")
-    weather_start = str(outcomes.window_start_utc.min().date())
-    weather_end = str((outcomes.window_start_utc.max() + pd.Timedelta(days=2)).date())
+    windows = _window_starts(start, end, horizon)
+    if max_windows is not None:
+        windows = windows[: int(max_windows)]
+    if len(windows) == 0:
+        raise ValueError("Empty window range")
     weather_frame = None
     if "weather" in bundle["feature_groups"]:
-        weather_frame = load_weather(weather_start, weather_end, weather_cache)
-    scored = score_outcomes(outcomes, bundle, weather_frame, horizon)
+        weather_frame = load_weather(
+            str(windows[0].date()),
+            str((windows[-1] + pd.Timedelta(days=2)).date()),
+            weather_cache,
+        )
+    parts = []
+    chunk_count = (len(windows) + int(window_chunk) - 1) // int(window_chunk)
+    for number, offset in enumerate(range(0, len(windows), int(window_chunk)), 1):
+        chunk_windows = windows[offset : offset + int(window_chunk)]
+        log(
+            f"Warning: window chunk {number}/{chunk_count} "
+            f"({offset:,}/{len(windows):,} windows)"
+        )
+        outcomes = build_availability_outcomes(
+            data_dir,
+            station_codes,
+            start,
+            end,
+            horizon=horizon,
+            sample_minutes=sample_minutes,
+            windows=chunk_windows,
+        )
+        if outcomes.empty:
+            continue
+        parts.append(score_outcomes(outcomes, bundle, weather_frame, horizon))
+        del outcomes
+        gc.collect()
+    if not parts:
+        raise ValueError("No outcomes produced from the archived snapshots")
+    scored = pd.concat(parts, ignore_index=True)
+    del parts
+    gc.collect()
     metrics = warning_metrics(scored, horizon=horizon, topk=topk)
     metrics.update(
         {
             "model_version": bundle["metadata"].get("version"),
-            "range_start": str(outcomes.window_start_utc.min()),
-            "range_end": str(outcomes.window_start_utc.max()),
+            "range_start": str(scored.window_start_utc.min()),
+            "range_end": str(scored.window_start_utc.max()),
             "sample_minutes": sample_minutes,
         }
     )

@@ -649,11 +649,6 @@ def cold_start_evaluate(
         val_mask = (windows >= val_ts) & (windows < test_start_ts) & (~is_heldout)
         test_mask = (windows >= test_start_ts) & (windows < test_end_ts) & is_heldout
         train_ids = set(fold_frame.loc[train_mask, "station_id"].unique())
-        mapping = {station: index for index, station in enumerate(sorted(train_ids))}
-        unknown_code = len(mapping)
-        fold_frame["station_code"] = (
-            fold_frame.station_id.map(mapping).fillna(unknown_code).astype("int32")
-        )
         train_stations = fold_frame.station_id.isin(train_ids)
         keep = train_stations | is_heldout
         fold_frame = fold_frame.loc[keep].reset_index(drop=True)
@@ -662,6 +657,13 @@ def cold_start_evaluate(
         train_mask = (windows < val_ts) & (~is_heldout)
         val_mask = (windows >= val_ts) & (windows < test_start_ts) & (~is_heldout)
         test_mask = (windows >= test_start_ts) & (windows < test_end_ts) & is_heldout
+        # Keep real codes while joining static context, then collapse held-out
+        # rows to the unknown code after the feature join so area features are
+        # available while the model still cannot identify the station.
+        all_ids = sorted(set(fold_frame.station_id.unique()))
+        mapping = {station: index for index, station in enumerate(all_ids)}
+        unknown_code = len(mapping)
+        fold_frame["station_code"] = fold_frame.station_id.map(mapping).astype("int32")
         fold_context = None
         if context_static is not None:
             fold_context = context_static.copy()
@@ -675,6 +677,7 @@ def cold_start_evaluate(
             context=fold_context,
             events=events_frame,
         )
+        fold_frame.loc[is_heldout, "station_code"] = unknown_code
         train_frame = fold_frame.loc[train_mask].reset_index(drop=True)
         log(
             f"Cold-start fold {fold['fold']}: {len(heldout)} held-out stations, "
@@ -690,6 +693,13 @@ def cold_start_evaluate(
                 flow,
                 statistic=variant["offset_statistic"],
             )
+            needed = (unknown_code + 1) * 336
+            if len(table) < needed:
+                table = np.pad(
+                    table,
+                    (0, needed - len(table)),
+                    constant_values=float(np.median(train_frame[flow])),
+                )
             # Reconstruct the per-row offset for all rows from the table; held
             # out stations use the unknown-code/global block.
             slot = (

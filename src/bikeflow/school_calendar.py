@@ -92,11 +92,14 @@ def add_school_features(frame):
         school, breaks = school_days(days.min().date(), days.max().date())
     else:
         school, breaks = set(), set()
-    day_values = days.date
-    frame["is_school_day"] = np.fromiter(
-        (1 if day in school else 0 for day in day_values), dtype="int8", count=len(frame)
+    codes, unique_days = pd.factorize(days)
+    unique_dates = pd.DatetimeIndex(unique_days)
+    flags_school = np.array(
+        [1 if day in school else 0 for day in unique_dates.date], dtype="int8"
     )
-    frame["is_school_break"] = np.fromiter(
-        (1 if day in breaks else 0 for day in day_values), dtype="int8", count=len(frame)
+    flags_break = np.array(
+        [1 if day in breaks else 0 for day in unique_dates.date], dtype="int8"
     )
+    frame["is_school_day"] = flags_school[codes]
+    frame["is_school_break"] = flags_break[codes]
     return frame
