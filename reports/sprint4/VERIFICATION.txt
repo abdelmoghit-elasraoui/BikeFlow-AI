@@ -1,0 +1,33 @@
+# Sprint 4 verification (main, 24 December 2026)
+
+## CI/CD
+gh pr checks 32
+gh run view 51552989920   # Checks: python, dashboard, compose + Docker build/smoke passed
+gh run view 51553386256   # Deploy to VPS passed (push main)
+
+## Local tests / build
+.venv/bin/ruff check src tests
+.venv/bin/ruff format --check src tests
+.venv/bin/python -m pytest -q -W ignore::DeprecationWarning
+cd dashboard && npm run build
+POSTGRES_PASSWORD=ci-placeholder-db BIKEFLOW_JWT_SECRET=ci-placeholder-secret-at-least-32-chars-long BIKEFLOW_USERS_JSON='[{"username":"ci","role":"operator","password_hash":"pbkdf2_sha256$260000$AA$AA"}]' docker compose config --quiet
+
+## Public deployment (current URL; ephemeral quick tunnel)
+ssh bikeflow 'journalctl -u bikeflow-public --no-pager | grep -oE "https://[a-z0-9-]+\.trycloudflare\.com" | tail -1'
+# Verified externally: /health 200 auth_enabled true, /dashboard/ 200, /stations 401.
+
+## VPS operations
+ssh bikeflow 'systemctl is-active bikeflow-collector bikeflow-api bikeflow-public bikeflow-weather.timer bikeflow-prune.timer bikeflow-backup.timer bikeflow-drift.timer postgresql'
+ssh bikeflow 'cat /srv/bikeflow/data/drift_latest.json'
+ssh bikeflow '/srv/bikeflow/ops/activate-model.sh v4 && /srv/bikeflow/ops/activate-model.sh v5'
+ssh bikeflow 'systemctl start bikeflow-backup.service && ls -dt /srv/bikeflow-backups/bikeflow-backup-* | head -1'
+
+## Off-host backup and restore evidence
+ls -lh backups/bikeflow-backup-20261224T091634Z/
+(cd backups/bikeflow-backup-20261224T091634Z && shasum -a 256 -c SHA256SUMS)
+# Restore drill: pg_restore first archive into temp DB gave 79,715 polls / 17,332 predictions; temp DB dropped.
+
+## Promotion / rejected candidates and experiment records
+cat reports/sprint4/promotion_v5_vs_v1_accepted.json
+cat reports/sprint4/promotion_v4_vs_v5_rejected.json
+ssh bikeflow 'set -a; . /etc/bikeflow.env; set +a; psql "$BIKEFLOW_DATABASE_URL" -c "SELECT name FROM evaluations ORDER BY id DESC LIMIT 8;"'
