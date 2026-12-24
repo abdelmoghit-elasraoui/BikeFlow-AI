@@ -1,0 +1,169 @@
+{
+  "generated_at": "2026-12-24T09:11:35.093460+00:00",
+  "candidate": "v5",
+  "active": "v1",
+  "window": {
+    "start": "2026-11-18",
+    "end": "2026-12-02"
+  },
+  "criteria": {
+    "min_improvement_pct": 0.0,
+    "max_regression_pct": 0.5,
+    "max_busy_regression_pct": 2.0
+  },
+  "mean_improvement_pct": 21.489866383376512,
+  "worst_slice_improvement_pct": 16.796287853744747,
+  "worst_busy50_improvement_pct": 29.729129650983353,
+  "checks": {
+    "valid_outputs": true,
+    "rows_present": true,
+    "overall_improvement": true,
+    "no_slice_regression": true,
+    "no_busy_regression": true
+  },
+  "accepted": true,
+  "slices": [
+    {
+      "horizon_min": 30,
+      "flow": "departures",
+      "candidate_mae": 0.7326127867494464,
+      "active_mae": 0.8827579747930563,
+      "improvement_pct": 17.00864702794763,
+      "candidate_busy50_mae": 3.0282987257524927,
+      "active_busy50_mae": 4.338333505933422,
+      "busy50_improvement_pct": 30.196728268797912,
+      "nonfinite": false,
+      "rows": 1392768
+    },
+    {
+      "horizon_min": 30,
+      "flow": "arrivals",
+      "candidate_mae": 0.7301519726483178,
+      "active_mae": 0.8775473519316767,
+      "improvement_pct": 16.796287853744747,
+      "candidate_busy50_mae": 3.073442436183625,
+      "active_busy50_mae": 4.373707655702366,
+      "busy50_improvement_pct": 29.729129650983353,
+      "nonfinite": false,
+      "rows": 1392768
+    },
+    {
+      "horizon_min": 60,
+      "flow": "departures",
+      "candidate_mae": 1.2407434923116558,
+      "active_mae": 1.685282481216484,
+      "improvement_pct": 26.377713757752204,
+      "candidate_busy50_mae": 5.149372810575479,
+      "active_busy50_mae": 8.424110960627017,
+      "busy50_improvement_pct": 38.873397624475196,
+      "nonfinite": false,
+      "rows": 696384
+    },
+    {
+      "horizon_min": 60,
+      "flow": "arrivals",
+      "candidate_mae": 1.2514884038645813,
+      "active_mae": 1.6861152425628736,
+      "improvement_pct": 25.776816894061472,
+      "candidate_busy50_mae": 5.339900643459516,
+      "active_busy50_mae": 8.447052253983399,
+      "busy50_improvement_pct": 36.78385686626521,
+      "nonfinite": false,
+      "rows": 696384
+    }
+  ],
+  "candidate_metrics": {
+    "version": "v5",
+    "start": "2026-11-18 00:00:00+00:00",
+    "end": "2026-12-02 00:00:00+00:00",
+    "horizons": {
+      "30min": {
+        "flows": {
+          "departures": {
+            "rows": 1392768,
+            "mae": 0.7326127867494464,
+            "busy50_mae": 3.0282987257524927,
+            "bias": -0.09320889522288552,
+            "nonfinite": false,
+            "model": "l1"
+          },
+          "arrivals": {
+            "rows": 1392768,
+            "mae": 0.7301519726483178,
+            "busy50_mae": 3.073442436183625,
+            "bias": -0.10178727886505527,
+            "nonfinite": false,
+            "model": "l1"
+          }
+        }
+      },
+      "60min": {
+        "flows": {
+          "departures": {
+            "rows": 696384,
+            "mae": 1.2407434923116558,
+            "busy50_mae": 5.149372810575479,
+            "bias": -0.011041035171054106,
+            "nonfinite": false,
+            "model": "l1"
+          },
+          "arrivals": {
+            "rows": 696384,
+            "mae": 1.2514884038645813,
+            "busy50_mae": 5.339900643459516,
+            "bias": -0.049860315659012916,
+            "nonfinite": false,
+            "model": "l1"
+          }
+        }
+      }
+    }
+  },
+  "active_metrics": {
+    "version": "v1",
+    "start": "2026-11-18 00:00:00+00:00",
+    "end": "2026-12-02 00:00:00+00:00",
+    "horizons": {
+      "30min": {
+        "flows": {
+          "departures": {
+            "rows": 1392768,
+            "mae": 0.8827579747930563,
+            "busy50_mae": 4.338333505933422,
+            "bias": -0.6601779266028388,
+            "nonfinite": false,
+            "model": "l1"
+          },
+          "arrivals": {
+            "rows": 1392768,
+            "mae": 0.8775473519316767,
+            "busy50_mae": 4.373707655702366,
+            "bias": -0.6672407926393836,
+            "nonfinite": false,
+            "model": "l1"
+          }
+        }
+      },
+      "60min": {
+        "flows": {
+          "departures": {
+            "rows": 696384,
+            "mae": 1.685282481216484,
+            "busy50_mae": 8.424110960627017,
+            "bias": -1.3076653823959468,
+            "nonfinite": false,
+            "model": "l1"
+          },
+          "arrivals": {
+            "rows": 696384,
+            "mae": 1.6861152425628736,
+            "busy50_mae": 8.447052253983399,
+            "bias": -1.3216440565956382,
+            "nonfinite": false,
+            "model": "l1"
+          }
+        }
+      }
+    }
+  }
+}

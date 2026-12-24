@@ -1081,3 +1081,27 @@ Full numbers and limitations: `reports/session-8/REPORT.md`. Tests: 77 passed,
   flows and failure events. Public data cannot identify latent demand or prove
   a causal benefit of dispatch recommendations; warning metrics measure
   predictive skill/association only.
+
+
+### 11.7 Sprint 4 completion (24 December 2026)
+
+- Docker: multi-stage `Dockerfile` (Node frontend + Python/LightGBM runtime),
+  `docker-compose.yml` with postgres, api, collector, weather loop, prune,
+  trainer profile and optional MLflow/Airflow (`docker/airflow.Dockerfile`,
+  `dags/bikeflow_daily.py`). CI builds and smoke-tests the production image.
+- CI/CD: `.github/workflows/checks.yml` (Python, dashboard, compose, Docker) and
+  `.github/workflows/deploy.yml` (push to main builds dashboard, syncs VPS,
+  restarts services, verifies health/dashboard) restored and tracked; GitHub
+  secrets hold VPS deploy key, no secrets in Git.
+- Public HTTPS: provider NAT blocks 80/443, so Caddy was disabled and a
+  Cloudflare quick tunnel (`ops/bikeflow-public.service`) exposes the
+  authenticated API/dashboard at a public `trycloudflare.com` URL; permanent
+  custom domain requires a named tunnel or provider port forwarding + TLS.
+- Operations: `ops/backup.sh` + backup timer (PostgreSQL dump, models/reports,
+  SHA256SUMS, optional rclone/S3 upload, opt-in raw snapshots), verified restore
+  drill; drift-check timer; active-model file + `ops/activate-model.sh` for
+  activation/rollback.
+- MLOps: `src/bikeflow/monitoring.py` (`drift-check`, `log-experiment`,
+  `promotion-gate`) with versioned experiment records/optional MLflow logging
+  and promotion gate comparisons on identical chronological rows; accepted and
+  rejected candidates demonstrated in `reports/sprint4/`.

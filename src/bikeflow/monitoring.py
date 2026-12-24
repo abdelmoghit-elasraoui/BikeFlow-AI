@@ -192,30 +192,34 @@ def promotion_gate(
     max_busy_regression_pct=2.0,
     out_path=None,
     store_url=None,
+    candidate_metrics=None,
+    active_metrics=None,
 ):
     """Compare candidate vs active on the same recent window and gate promotion."""
-    candidate_metrics = evaluate_version_window(
-        candidate,
-        targets_dir,
-        start,
-        end,
-        models_dir=models_dir,
-        weather_cache=weather_cache,
-        horizons=horizons,
-        flows=flows,
-        data_dir=data_dir,
-    )
-    active_metrics = evaluate_version_window(
-        active,
-        targets_dir,
-        start,
-        end,
-        models_dir=models_dir,
-        weather_cache=weather_cache,
-        horizons=horizons,
-        flows=flows,
-        data_dir=data_dir,
-    )
+    if candidate_metrics is None:
+        candidate_metrics = evaluate_version_window(
+            candidate,
+            targets_dir,
+            start,
+            end,
+            models_dir=models_dir,
+            weather_cache=weather_cache,
+            horizons=horizons,
+            flows=flows,
+            data_dir=data_dir,
+        )
+    if active_metrics is None:
+        active_metrics = evaluate_version_window(
+            active,
+            targets_dir,
+            start,
+            end,
+            models_dir=models_dir,
+            weather_cache=weather_cache,
+            horizons=horizons,
+            flows=flows,
+            data_dir=data_dir,
+        )
     slices = []
     for horizon in horizons:
         hkey = f"{horizon}min"
@@ -446,9 +450,10 @@ def drift_check(
     weather_path = Path(data_dir) / "weather" / "live_forecast.parquet"
     if weather_path.exists():
         try:
-            weather_frame = pd.read_parquet(weather_path)
-            latest_hour = pd.Timestamp(weather_frame.weather_hour.max())
-            weather_age = (pd.Timestamp(now) - latest_hour).total_seconds()
+            # The archive contains past days and future forecast days; freshness
+            # is when the file was last refreshed by weather-collect, not the
+            # last forecast timestamp in the future.
+            weather_age = max(0.0, now.timestamp() - weather_path.stat().st_mtime)
             checks["weather_archive_age_seconds"] = {
                 "ok": weather_age <= 4 * 3600,
                 "value": round(weather_age, 1),

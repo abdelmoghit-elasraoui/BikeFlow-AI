@@ -47,11 +47,7 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts
           SSH="ssh -i ~/.ssh/deploy_key -p $VPS_PORT -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o StrictHostKeyChecking=yes"
-          rsync -az \
-            --exclude '.git' --exclude '.venv' --exclude '__pycache__' --exclude 'data' \
-            --exclude 'dashboard/node_modules' --exclude 'dashboard/dist' --exclude 'backups' \
-            --exclude 'reports/first-session' --exclude 'note.txt' \
-            -e "$SSH" ./ "$VPS_USER@$VPS_HOST:/srv/bikeflow/"
+          $SSH "$VPS_USER@$VPS_HOST" "cd /srv/bikeflow && git fetch origin main && git reset --hard origin/main"
           rsync -az --delete -e "$SSH" dashboard/dist/ "$VPS_USER@$VPS_HOST:/srv/bikeflow/dashboard/dist/"
           $SSH "$VPS_USER@$VPS_HOST" "cd /srv/bikeflow && chown -R bikeflow:bikeflow dashboard/dist && systemctl restart bikeflow-collector bikeflow-api && sleep 3 && systemctl is-active bikeflow-collector bikeflow-api && curl -fsS http://127.0.0.1:8000/health"
       - name: Verify deployment
