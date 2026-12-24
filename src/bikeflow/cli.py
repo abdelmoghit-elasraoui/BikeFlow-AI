@@ -247,6 +247,40 @@ def main():
     save_eval.add_argument("--name", required=True)
     save_eval.add_argument("--file", type=Path, required=True)
     save_eval.add_argument("--store", default=None)
+    drift = sub.add_parser("drift-check", help="Run explicit data-quality drift checks")
+    drift.add_argument("--data-dir", type=Path, default=None)
+    drift.add_argument("--lookback-hours", type=float, default=24.0)
+    drift.add_argument("--store", default=None)
+    drift.add_argument("--out", type=Path, default=None)
+
+    log_experiment = sub.add_parser(
+        "log-experiment", help="Write a versioned experiment record and optional MLflow log"
+    )
+    log_experiment.add_argument("--version", required=True)
+    log_experiment.add_argument("--models", type=Path, default=Path("data/models"))
+    log_experiment.add_argument("--out-dir", type=Path, default=Path("reports/experiments"))
+    log_experiment.add_argument("--store", default=None)
+    log_experiment.add_argument("--mlflow-uri", default=None)
+
+    promotion = sub.add_parser(
+        "promotion-gate", help="Compare candidate vs active model on the same recent window"
+    )
+    promotion.add_argument("--candidate", required=True)
+    promotion.add_argument("--active", required=True)
+    promotion.add_argument("--targets", type=Path, default=Path("data/processed/v3"))
+    promotion.add_argument("--start", required=True)
+    promotion.add_argument("--end", required=True)
+    promotion.add_argument("--models", type=Path, default=Path("data/models"))
+    promotion.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
+    promotion.add_argument("--horizons", nargs="+", type=int, default=[30, 60])
+    promotion.add_argument("--flows", nargs="+", default=["departures", "arrivals"])
+    promotion.add_argument("--data-dir", type=Path, default=Path("data"))
+    promotion.add_argument("--min-improvement-pct", type=float, default=0.0)
+    promotion.add_argument("--max-regression-pct", type=float, default=0.5)
+    promotion.add_argument("--max-busy-regression-pct", type=float, default=2.0)
+    promotion.add_argument("--store", default=None)
+    promotion.add_argument("--out", type=Path, default=None)
+
     serve = sub.add_parser("serve", help="Serve forecasts and the ranked queue")
     serve.add_argument("--version", default="v1")
     serve.add_argument("--models", type=Path, default=Path("data/models"))
@@ -524,6 +558,62 @@ def main():
         store = Store.from_data_dir(args.data_dir, args.store)
         count = store.save_evaluation(args.name, payload.get("generated_at", utc_now()), payload)
         print(json.dumps({"saved": count, "name": args.name, "storage": store.backend}, indent=2))
+    if args.command == "drift-check":
+        from .monitoring import drift_check
+
+        result = drift_check(
+            data_dir=args.data_dir or Path(os.getenv("BIKEFLOW_DATA_DIR", "data")),
+            lookback_hours=args.lookback_hours,
+            out_path=args.out,
+            store_url=args.store,
+        )
+        print(json.dumps(result, indent=2, default=str))
+    if args.command == "log-experiment":
+        from .monitoring import log_experiment
+
+        record = log_experiment(
+            args.version,
+            models_dir=args.models,
+            out_dir=args.out_dir,
+            store_url=args.store,
+            mlflow_tracking_uri=args.mlflow_uri,
+        )
+        print(
+            json.dumps(
+                {"version": record["version"], "out": str(args.out_dir / f"{args.version}.json")},
+                indent=2,
+            )
+        )
+    if args.command == "promotion-gate":
+        from .monitoring import promotion_gate
+
+        result = promotion_gate(
+            args.candidate,
+            args.active,
+            args.targets,
+            args.start,
+            args.end,
+            models_dir=args.models,
+            weather_cache=args.weather_cache,
+            horizons=tuple(args.horizons),
+            flows=tuple(args.flows),
+            data_dir=args.data_dir,
+            min_improvement_pct=args.min_improvement_pct,
+            max_regression_pct=args.max_regression_pct,
+            max_busy_regression_pct=args.max_busy_regression_pct,
+            out_path=args.out,
+            store_url=args.store,
+        )
+        print(
+            json.dumps(
+                {
+                    "accepted": result["accepted"],
+                    "checks": result["checks"],
+                    "mean_improvement_pct": result["mean_improvement_pct"],
+                },
+                indent=2,
+            )
+        )
     if args.command == "serve":
         import uvicorn
 

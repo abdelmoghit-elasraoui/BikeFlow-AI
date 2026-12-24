@@ -1,0 +1,9 @@
+[Unit]
+Description=Run BikeFlow drift check daily at 04:05 UTC
+
+[Timer]
+OnCalendar=*-*-* 04:05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

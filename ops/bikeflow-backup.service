@@ -1,0 +1,11 @@
+[Unit]
+Description=BikeFlow daily backup (database, models, reports)
+Documentation=file:/srv/bikeflow/ops/ubuntu-host.md
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/srv/bikeflow
+EnvironmentFile=-/etc/bikeflow.env
+ExecStart=/srv/bikeflow/ops/backup.sh
