@@ -15,9 +15,14 @@ export default function StationMap({ stations, selectedId, onSelect, height = '1
   useEffect(() => {
     if (mapRef.current) return undefined
     const map = L.map(containerRef.current, { preferCanvas: true, zoomControl: true }).setView(NYC, 12)
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    const tileUrl =
+      import.meta.env.VITE_BASEMAP_URL ||
+      'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png'
+    L.tileLayer(tileUrl, {
       maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors',
+      subdomains: 'abcd',
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
     }).addTo(map)
     layerRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
