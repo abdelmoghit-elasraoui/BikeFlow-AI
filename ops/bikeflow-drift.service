@@ -1,0 +1,11 @@
+[Unit]
+Description=BikeFlow drift and data-quality check
+After=bikeflow-api.service
+
+[Service]
+Type=oneshot
+User=bikeflow
+WorkingDirectory=/srv/bikeflow
+Environment=BIKEFLOW_DATA_DIR=/srv/bikeflow/data
+EnvironmentFile=-/etc/bikeflow.env
+ExecStart=/srv/bikeflow/.venv/bin/bikeflow drift-check --out /srv/bikeflow/data/drift_latest.json

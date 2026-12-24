@@ -1,0 +1,16 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.env
+.env.*
+data
+backups
+reports
+dashboard/node_modules
+dashboard/dist
+note.txt
+.DS_Store

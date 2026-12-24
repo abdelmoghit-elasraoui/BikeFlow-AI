@@ -1,0 +1,12 @@
+[Unit]
+Description=BikeFlow public HTTPS tunnel (Cloudflare quick tunnel)
+After=network-online.target bikeflow-api.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/cloudflared --no-autoupdate tunnel --url http://127.0.0.1:8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
