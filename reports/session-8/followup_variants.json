@@ -1,0 +1,23 @@
+[
+  {
+    "name": "no_holiday_base",
+    "feature_groups": ["calendar", "weather", "station"],
+    "shrinkage": "global",
+    "poisson": true,
+    "offset_statistic": "median",
+    "trees": 50
+  },
+  {
+    "name": "no_holiday_tuned",
+    "feature_groups": ["calendar", "weather", "station"],
+    "shrinkage": "busy",
+    "poisson": false,
+    "offset_statistic": "median",
+    "trees": 50,
+    "params": {
+      "num_leaves": 63,
+      "min_child_samples": 80,
+      "colsample_bytree": 0.8
+    }
+  }
+]

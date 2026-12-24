@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, formatLocal, formatUtc } from './api.js'
+import { api, formatLocal, formatUtc, getStoredAuth, setStoredAuth } from './api.js'
 import StationMap from './components/StationMap.jsx'
 import QueuePanel from './components/QueuePanel.jsx'
 import StationDetail from './components/StationDetail.jsx'
@@ -25,11 +25,70 @@ export default function App() {
   const [history, setHistory] = useState(null)
   const [lastUpdated, setLastUpdated] = useState(null)
   const [tick, setTick] = useState(0)
+  const [auth, setAuth] = useState(() => getStoredAuth())
+  const [authRequired, setAuthRequired] = useState(null)
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [authError, setAuthError] = useState(null)
+  const [loggingIn, setLoggingIn] = useState(false)
+
+  const signOut = useCallback((message = null) => {
+    setStoredAuth(null)
+    setAuth(null)
+    setLiveMap(null)
+    setReplayData(null)
+    setDetail(null)
+    setHistory(null)
+    setAuthError(message)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    api
+      .health()
+      .then((payload) => {
+        if (active) setAuthRequired(Boolean(payload.auth_enabled))
+      })
+      .catch(() => {
+        if (active) setAuthRequired(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  async function handleLogin(event) {
+    event.preventDefault()
+    setLoggingIn(true)
+    setAuthError(null)
+    try {
+      const response = await api.login(username, password)
+      const nextAuth = {
+        token: response.access_token,
+        username: response.username,
+        role: response.role,
+        expiresAt: Date.now() + (response.expires_in || 3600) * 1000,
+      }
+      setStoredAuth(nextAuth)
+      setAuth(nextAuth)
+      setPassword('')
+      setTick((value) => value + 1)
+    } catch (err) {
+      setAuthError(err.message || 'Login failed')
+    } finally {
+      setLoggingIn(false)
+    }
+  }
 
   // Live fetch and replay fetch share one effect; tick is the manual/auto refresh.
   useEffect(() => {
     let active = true
     async function run() {
+      if (authRequired === null) return
+      if (authRequired && !auth?.token) {
+        setLoading(false)
+        return
+      }
       if ((mode === 'live' && !liveMap) || (mode === 'replay' && !replayData)) setLoading(true)
       try {
         if (mode === 'live') {
@@ -75,7 +134,13 @@ export default function App() {
           setLastUpdated(new Date())
         }
       } catch (err) {
-        if (active) setError(err.message || String(err))
+        if (active) {
+          if (err.status === 401 || err.status === 403) {
+            signOut('Your session expired or access was denied. Please sign in again.')
+          } else {
+            setError(err.message || String(err))
+          }
+        }
       } finally {
         if (active) setLoading(false)
       }
@@ -85,16 +150,16 @@ export default function App() {
       active = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, horizon, replayPoll, tick])
+  }, [mode, horizon, replayPoll, tick, auth, authRequired])
 
   useEffect(() => {
-    if (mode !== 'live') return undefined
+    if (mode !== 'live' || authRequired === null || (authRequired && !auth?.token)) return undefined
     const timer = setInterval(() => setTick((value) => value + 1), REFRESH_MS)
     return () => clearInterval(timer)
-  }, [mode])
+  }, [mode, auth, authRequired])
 
   useEffect(() => {
-    if (!selectedId) {
+    if (authRequired === null || (authRequired && !auth?.token) || !selectedId) {
       setDetail(null)
       setHistory(null)
       return undefined
@@ -151,7 +216,7 @@ export default function App() {
     return () => {
       active = false
     }
-  }, [selectedId, mode, horizon, replayPoll, replayData, tick])
+  }, [selectedId, mode, horizon, replayPoll, replayData, tick, auth, authRequired])
 
   const currentMap = mode === 'live' ? liveMap : replayData ? replayData[horizon] : null
   const stations = currentMap?.stations || []
@@ -180,6 +245,64 @@ export default function App() {
     window.history.replaceState(null, '', url)
   }, [selectedId, mode, horizon, replayPoll])
 
+  if (authRequired === null) {
+    return (
+      <div className="app">
+        <div className="placeholder">Checking sign-in configuration…</div>
+      </div>
+    )
+  }
+
+  if (authRequired && !auth?.token) {
+    return (
+      <div className="app">
+        <header className="app-header">
+          <div className="brand">
+            <h1>BikeFlow AI</h1>
+            <p>Citi Bike NYC · short-horizon rebalancing</p>
+          </div>
+          <div className="header-badges">
+            <span className="badge">Sign in required</span>
+          </div>
+        </header>
+        <main className="login-panel">
+          <form className="login-card" onSubmit={handleLogin}>
+            <h2>Operator sign in</h2>
+            <p className="muted">Use the operator or admin account configured on the API host.</p>
+            {authError ? (
+              <div className="banner banner-error login-error" role="alert">
+                {authError}
+              </div>
+            ) : null}
+            <label>
+              Username
+              <input
+                type="text"
+                autoComplete="username"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                required
+              />
+            </label>
+            <button type="submit" className="login-submit" disabled={loggingIn}>
+              {loggingIn ? 'Signing in…' : 'Sign in'}
+            </button>
+          </form>
+        </main>
+      </div>
+    )
+  }
+
   return (
     <div className="app">
       <header className="app-header">
@@ -195,6 +318,16 @@ export default function App() {
             <span className={`badge${freshness.stale ? ' badge-warn' : ''}`}>
               Age {Math.round(freshness.age_seconds)} s
             </span>
+          ) : null}
+          {auth?.username ? (
+            <span className="badge user-badge">
+              {auth.username} · {auth.role}
+            </span>
+          ) : null}
+          {authRequired ? (
+            <button type="button" className="logout-button" onClick={() => signOut()}>
+              Sign out
+            </button>
           ) : null}
         </div>
       </header>

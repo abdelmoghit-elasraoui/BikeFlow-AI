@@ -1,0 +1,28 @@
+# Sprint 3 full verification (branch feat/model-improvements)
+
+## Local test/lint (99 passed, 7 Postgres-env skips)
+.venv/bin/ruff check src tests
+.venv/bin/ruff format --check src tests
+.venv/bin/python -m pytest -q -W ignore::DeprecationWarning
+
+## Security smoke (temporary env; do not commit secrets)
+.venv/bin/bikeflow generate-secret
+.venv/bin/bikeflow hash-password
+BIKEFLOW_AUTH_REQUIRED=1 BIKEFLOW_JWT_SECRET=<48+ chars> BIKEFLOW_USERS_FILE=/path/to/users.json .venv/bin/bikeflow serve --version v5 --host 127.0.0.1 --port 8000
+curl -s localhost:8000/health | python3 -m json.tool
+curl -s -X POST localhost:8000/auth/token -H 'Content-Type: application/json' -d '{"username":"operator","password":"<password>"}' | python3 -m json.tool
+curl -s -o /dev/null -w "%{http_code}\n" localhost:8000/stations   # 401 without token
+
+## Dashboard build
+cd dashboard && npm run build
+
+## VPS evaluation (branch code copied to /tmp/bikeflow_branch; raw snapshots only exist on VPS)
+ssh bikeflow 'cd /srv/bikeflow && PYTHONPATH=/tmp/bikeflow_branch /srv/bikeflow/.venv/bin/python -c "from bikeflow.cli import main; main()" warning-eval --models /srv/bikeflow/data/models --version v5 --data-dir /srv/bikeflow/data --start 2026-11-04 --end 2026-12-01 --horizon 30 --sample-minutes 10 --window-chunk 60 --weather-cache /tmp/weather_cache --out /tmp/warn_sprint3_30.json'
+scp bikeflow:/tmp/warn_sprint3_30.json reports/sprint3/warning_eval_30min.json
+ssh bikeflow 'cd /srv/bikeflow && PYTHONPATH=/tmp/bikeflow_branch /srv/bikeflow/.venv/bin/python -c "from bikeflow.cli import main; main()" warning-lead-eval --models /srv/bikeflow/data/models --version v5 --data-dir /srv/bikeflow/data --start 2026-11-10 --end 2026-11-12 --horizon 30 --sample-minutes 10 --window-chunk 60 --lead-times 30 60 120 --weather-cache /tmp/weather_cache --out /tmp/warn_lead_30.json'
+scp bikeflow:/tmp/warn_lead_30.json reports/sprint3/warning_lead_30min.json
+
+## PostgreSQL schema verification (temporary DB on VPS, created and dropped)
+# Verified Store.init_schema() twice, prediction columns expected_bikes/expected_docks/state
+# and evaluations table on PostgreSQL via /tmp/bikeflow_branch2; output:
+# POSTGRES_SCHEMA_OK postgres 3.0 critical

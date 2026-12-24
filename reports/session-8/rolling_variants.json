@@ -1,0 +1,58 @@
+[
+  {
+    "name": "base_poisson",
+    "feature_groups": ["calendar", "weather", "holiday", "station"],
+    "shrinkage": "global",
+    "poisson": true,
+    "offset_statistic": "median",
+    "trees": 50
+  },
+  {
+    "name": "hour_shrinkage",
+    "feature_groups": ["calendar", "weather", "holiday", "station"],
+    "shrinkage": "hour",
+    "poisson": false,
+    "offset_statistic": "median",
+    "trees": 50
+  },
+  {
+    "name": "busy_shrinkage",
+    "feature_groups": ["calendar", "weather", "holiday", "station"],
+    "shrinkage": "busy",
+    "poisson": false,
+    "offset_statistic": "median",
+    "trees": 50
+  },
+  {
+    "name": "plus_static",
+    "feature_groups": ["calendar", "weather", "holiday", "station", "area", "daylight", "school"],
+    "shrinkage": "global",
+    "poisson": false,
+    "offset_statistic": "median",
+    "trees": 50
+  },
+  {
+    "name": "plus_events",
+    "feature_groups": ["calendar", "weather", "holiday", "station", "area", "daylight", "school", "events"],
+    "shrinkage": "global",
+    "poisson": false,
+    "offset_statistic": "median",
+    "trees": 50
+  },
+  {
+    "name": "drop_holiday",
+    "feature_groups": ["calendar", "weather", "station", "area", "daylight", "school"],
+    "shrinkage": "global",
+    "poisson": false,
+    "offset_statistic": "median",
+    "trees": 50
+  },
+  {
+    "name": "drop_station",
+    "feature_groups": ["calendar", "weather", "holiday", "area", "daylight", "school"],
+    "shrinkage": "global",
+    "poisson": false,
+    "offset_statistic": "median",
+    "trees": 50
+  }
+]

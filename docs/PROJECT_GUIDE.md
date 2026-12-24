@@ -582,8 +582,9 @@ ssh -f -N -L 8000:127.0.0.1:8000 bikeflow
 ```
 
 which forwards `localhost:8000` on the Mac to port 8000 on the VPS over SSH.
-This keeps the unauthenticated prototype off the public internet. JWT,
-rate limiting, input validation, and public deployment are Sprint 3/4 work.
+Sprint 3 adds JWT login with operator/admin roles, rate limits and input
+validation on the API (and a dashboard login screen), so the API is protected
+even behind the tunnel; public TLS deployment remains Sprint 4 work.
 
 Always use `127.0.0.1` rather than `localhost` in the tunnel: the tunnel binds
 both stacks, but the API listens on IPv4 only, so an IPv6-first `localhost`
@@ -603,7 +604,9 @@ can produce empty replies.
 - **Poisson baseline** — only worth adding if it informs the comparison; the
   LightGBM already beats v0.
 - **Dashboard** — Sprint 2.
-- **Docker, CI/CD, cloud deployment, JWT** — Sprint 4, required by the teacher.
+- **JWT, roles, rate limits, validation** — completed in Sprint 3 (branch
+  `feat/model-improvements`); Docker, CI/CD and public deployment remain
+  Sprint 4.
 
 ---
 
@@ -676,10 +679,14 @@ dedup and growth control. The trip extension was completed on 19 November 2026
 at thirteen months rather than twelve. Reports: `reports/sprint2/REPORT.md`
 (models) and `reports/session-7/REPORT.md` (storage and dashboard).
 
-**Sprint 3 — robustness, security, evaluation.** JWT auth with roles, rate
-limiting, validation, explicit fallback to the baseline model, warning-quality
-evaluation against later snapshots (precision/recall/lead time/top-K), and
-documentation that rebalancing constrains observed demand.
+**Sprint 3 — robustness, security, evaluation (completed 24 December 2026 on
+branch `feat/model-improvements`).** JWT auth with operator/admin roles,
+PBKDF2 password hashing, environment-only secrets, per-client rate limits,
+input validation, explicit baseline fallback, feed/weather validation, warning
+evaluation against later snapshots (precision/recall/lead time/top-K and
+existing-vs-new failures), inventory estimate evaluation with snapshot
+tolerance/unevaluable outcomes, and documentation that rebalancing/censored
+demand constrains observed outcomes. Report: `reports/sprint3/REPORT.md`.
 
 **Sprint 4 — cloud and industrialization.** Docker for API, database, and jobs;
 GitHub Actions CI/CD; public deployment; object storage for snapshots and
@@ -1004,3 +1011,73 @@ resolved. Commit hashes refer to the `main` branch.
   `reports/session-7/REPORT.md`.
 - Next: Sprint 3 (JWT/roles, rate limits, validation, warning-quality
   evaluation); Sprint 4 (Docker, CI/CD, object storage, MLflow, drift).
+
+### 11.5 Sprint 3 modelling branch (`feat/model-improvements`, 16 December 2026)
+
+On a separate branch (not deployed; `main` stays on `v5`) the modelling,
+evaluation and feature work proposed in the review was implemented:
+
+- **Rolling-origin evaluation**: `bikeflow rolling-eval` trains variants on six
+  chronological folds with 14-day validation/test windows, shared fold feature
+  builds and offsets, and reports per-fold/aggregate MAE, bias, busy50 and
+  quiet25 slices. `bikeflow cold-start-eval` scores variants on stations
+  withheld entirely from training to test area-feature transfer.
+- **Warning-quality evaluation**: `bikeflow warning-eval` uses archived GBFS
+  snapshots for issue state and observed empty/full events within the horizon,
+  distinguishes stations already failed at issue from newly failing stations,
+  and reports precision/recall/F1, calibration, per-window top-K precision,
+  recall and lift, and a naive current-imbalance baseline.
+- **November overlap**: downloaded `202611-citibike-tripdata.zip`; extended
+  targets incrementally to `data/processed/v3` (43.3M 30-min rows through 1
+  December 2026); built October + November live features (3.58M 30-min rows)
+  and retrained the live-state correction with `is_empty`/`is_full` features.
+  The November holdout gate enabled 3 of 4 flows but with small gains
+  (30-min departures −0.19%; 30-min arrivals +0.39%; 60-min +1.9%/+1.85%).
+- **Decision-layer models**: optional LightGBM Poisson boosters trained with
+  the per-key offset as `init_score`; `metadata.json` records `decision_model`
+  and the API uses Poisson means for scoring while L1 models stay the MAE
+  report. Legacy artifacts without `decision_model` serve unchanged.
+- **Shrinkage bins**: validation-fitted global, per-hour and per-busy-quartile
+  shrinkage weights with sparse-bin fallback (`--shrinkage hour|busy`).
+- **New optional feature groups**: `daylight` (4 features), `school` (2, NYC
+  DOE calendar), `area` (10 static features from PLUTO, Census Reporter ACS,
+  LEHD LODES, TIGER gazetteer and OpenStreetMap via Overpass) and `events`
+  (3, ESPN sports schedules for four major venues; concerts not included).
+  `station` stays the original 3 columns so old metadata rebuilds identically.
+- **Tuning knobs**: `--num-leaves`, `--min-child-samples`, `--colsample`,
+  `--learning-rate`.
+
+Full numbers and limitations: `reports/session-8/REPORT.md`. Tests: 77 passed,
+6 skipped; `ruff check src tests` passes.
+
+
+### 11.6 Sprint 3 completion (24 December 2026, branch `feat/model-improvements`)
+
+- **Security**: `src/bikeflow/auth.py` implements HS256 JWTs (stdlib), PBKDF2-
+  HMAC-SHA256 password hashing (`bikeflow hash-password`,
+  `bikeflow generate-secret`), `operator`/`admin` roles, `/auth/token`,
+  `/auth/me`, `/admin/summary`, protected operational routes, three default
+  rate-limit buckets (global/login) with 429/Retry-After/headers, security
+  headers, and fail-closed configuration (`BIKEFLOW_JWT_SECRET` >= 32 chars,
+  `BIKEFLOW_USERS_FILE` mode 600 or `BIKEFLOW_USERS_JSON`, no plaintext).
+  Dashboard has a login screen/token/logout/session-expiry flow.
+- **Validation & robustness**: station-information validation, disabled-asset
+  count validation, weather payload schema/range/timestamp validation,
+  idempotent poll ingestion, corrupt/missing snapshot 503 behavior, inference
+  fallback to baseline tables with `model_fallback: true`, station
+  addition/removal/capacity-change handling.
+- **Evaluation**: warning outcomes mark non-observed outcomes unevaluable
+  (`outcome_observed`), distinguish already-failed from newly failing stations,
+  match end-of-horizon snapshots within `--snapshot-tolerance-minutes`
+  (default 2) for inventory MAE/bias, and support `warning-lead-eval
+  --lead-times 30 60 120` lead-time capture. Trip-based flow MAE remains
+  separate (rolling/cold-start eval).
+- **Prediction log**: now also stores `expected_bikes`, `expected_docks` and
+  `state`, with legacy SQLite/PostgreSQL migration.
+- **Compliance audit**: every Sprint 1–3 `PLAN.md` requirement is mapped to
+  code/tests in `reports/sprint3/REPORT.md` §4.
+- **Causal limitation**: staff rebalancing and demand constrained by empty/full
+  stations (departures cannot occur from an empty station) affect observed
+  flows and failure events. Public data cannot identify latent demand or prove
+  a causal benefit of dispatch recommendations; warning metrics measure
+  predictive skill/association only.

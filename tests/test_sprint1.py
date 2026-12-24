@@ -120,6 +120,7 @@ def test_api_serves_forecasts_and_persists_predictions(tiny_dataset, tmp_path):
     persisted = client.get("/predictions").json()
     assert persisted["count"] == 2
     assert all(p["model_version"] == "vapi" for p in persisted["predictions"])
+    assert {"expected_bikes", "expected_docks", "state"} <= set(persisted["predictions"][0])
     issued = pd.Timestamp(persisted["predictions"][0]["issued_at"])
     target = pd.Timestamp(persisted["predictions"][0]["target_window_utc"])
     assert issued < target  # prediction saved before its interval

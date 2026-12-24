@@ -66,3 +66,13 @@ def tiny_weather(tmp_path):
     for month in ("202601", "202602", "202603"):
         frame.to_parquet(directory / f"forecast_{month}.parquet", index=False)
     return directory
+
+
+@pytest.fixture(autouse=True)
+def _disable_auth_for_existing_tests(monkeypatch):
+    """Existing functional tests focus on modelling/API behaviour, not login.
+
+    `tests/test_security.py` sets BIKEFLOW_AUTH_REQUIRED=1 explicitly to test
+    the protected routes, roles, password hashing and rate limits.
+    """
+    monkeypatch.setenv("BIKEFLOW_AUTH_REQUIRED", "0")

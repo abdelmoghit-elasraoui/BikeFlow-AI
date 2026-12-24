@@ -457,9 +457,9 @@ time: root 3.9 GB used of 19 GB (22%), `/data` 27 GB used of 98 GB (29%).
 
 | Area | Current gap | Planned |
 | --- | --- | --- |
-| Authentication / roles | No auth; API is only protected by localhost + SSH tunnel | Sprint 3: JWT with operator/admin roles, secure password hashing, secret management |
-| Abuse protection | No rate limits, limited input validation | Sprint 3: rate limits, validation on every endpoint |
-| Evaluation | Warning precision/recall/lead time/top-K not measured against later snapshots; single 14-day test window | Sprint 3: warning-quality evaluation, baseline ranking comparison, rolling-origin/bootstrap |
+| Authentication / roles | `operator`/`admin` JWT routes implemented on Sprint 3 branch (PR #30), not yet merged/deployed; production main still tunnel-only | Sprint 4 merge/deploy with host secret/users file |
+| Abuse protection | Per-client rate limits, input validation and baseline fallback implemented on Sprint 3 branch | Sprint 4 shared limiter if multi-worker |
+| Evaluation | Rolling-origin/cold-start, warning precision/recall/top-K, lead time, inventory/tolerance, unevaluable outcomes implemented on Sprint 3 branch | Sprint 4 monitor scheduled retraining |
 | Availability | Single VPS, no replicas; API is one process; no health probes/load balancer | Sprint 4: Docker, CI/CD, deployment target; multi-worker behind proxy if needed |
 | CI/CD | Manual git pull + scp/rsync + systemctl restart; no GitHub Actions workflows in the repo | Sprint 4: GitHub Actions test/build/deploy pipeline |
 | Containers | Docker only used locally for a PostgreSQL test; VPS runs a venv directly | Sprint 4: Docker for API, collector, database and jobs |
@@ -1363,3 +1363,155 @@ uv run bikeflow train-live --version v2 --live data/processed/live_2026-10_30min
 On the VPS: `ops/ubuntu-host.md` documents the systemd units
 (`bikeflow-collector`, `bikeflow-api`, `bikeflow-weather.timer`), the SSH tunnel
 and the data layout.
+
+---
+
+## 15. Session 8 — Sprint 3 modelling improvements (16 December 2026, branch `feat/model-improvements`)
+
+Implemented on a new branch (not merged to `main`, not deployed; production
+continues serving `v5`). Full report: `reports/session-8/REPORT.md`.
+
+### 15.1 What was added
+
+| Capability | Code / command | Notes |
+| --- | --- | --- |
+| Rolling-origin evaluation | `src/bikeflow/evaluate.py`, `rolling-eval` | 6 chronological folds, 14-day validation/test windows, shared fold feature builds/offsets, per-variant MAE/bias/busy50/quiet25 slices, feature-group ablation configs |
+| Withheld-station evaluation | `cold_start_eval`, `cold-start-eval` | Holds 15% of stations out of train/validation entirely, maps them to the unknown station code, keeps static context for area features, compares variants |
+| Warning-quality evaluation | `src/bikeflow/warning_eval.py`, `warning-eval` | Archived GBFS snapshots for issue state and observed empty/full events in the target window; precision/recall/F1, calibration, per-window top-K precision/recall/lift, baseline imbalance, existing-vs-new failure split |
+| November targets | `src/bikeflow/incremental.py`, `extend-targets` | Added `202611` archive (232.8MB, 3.73M raw rows) to `data/processed/v3`: 43,335,120 30-min rows, 21,667,560 60-min rows through 1 Dec 2026; old spillover rows summed correctly |
+| Live-state retrain | `live.py` | Added `is_empty`/`is_full`; fixed live training to rebuild deployed model's full feature groups from metadata; combined Oct+Nov overlap (3.58M 30-min rows, 1.79M 60-min rows); retrained staged `v5_nov_live` |
+| Poisson decision models | `model.py`, `api.py`, `train --poisson` | LightGBM Poisson objective with per-key offset `init_score`; `decision_model` in metadata; API uses Poisson mean boosters for scoring while L1 stays MAE reference; legacy `v5` unaffected |
+| Shrinkage bins | `model.py`, `train --shrinkage hour\|busy` | Validation-only global/hour/busy-quartile weights; `calibration_weight` in serving |
+| New feature groups | `features.py`, `school_calendar.py`, `static_data.py`, `events_data.py` | `daylight` (4), `school` (2 official NYC DOE closures/breaks), `area` (10), `events` (3); `static-features` built 2,130×10 table from PLUTO/ACS/LODES/TIGER/OSM; `events-fetch` cached 577 ESPN sports events for 4 venues (no concerts) |
+| Tuning knobs | `cli.py` | `--num-leaves`, `--min-child-samples`, `--colsample`, `--learning-rate` |
+
+### 15.2 Live-state November gate
+
+| Horizon | Flow | Calendar MAE | Blended MAE | Improvement | Windows improved | Gate |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 30 min | departures | 0.6988 | 0.7001 | −0.19% | 47.5% | disabled |
+| 30 min | arrivals | 0.6974 | 0.6947 | +0.39% | 70.0% | enabled |
+| 60 min | departures | 1.2198 | 1.1967 | +1.89% | 88.2% | enabled |
+| 60 min | arrivals | 1.2350 | 1.2122 | +1.85% | 84.6% | enabled |
+
+The 7.8–12.6% October gain did not transfer; gains are real but narrow. Keep
+staged, verify on December labels before production promotion.
+
+### 15.3 Rolling-origin results (6 folds, 30-min departures, 50 trees, 20% station screen)
+
+- `base_poisson` L1: 0.8654 MAE (+7.54% vs baseline), 6/6 folds better.
+- Poisson decision model: **0.8448 MAE (+9.09%)** on the same folds/features —
+  the biggest single modelling win of this batch.
+- Shrinkage: hour 0.8632 (+7.82%), busy 0.8617 (+8.04%), both consistent 6/6.
+- Static features `plus_static`: 0.8693 (+6.91%) and `plus_events`: 0.8698
+  (+6.44%) did not beat base on this screen.
+- `drop_holiday`: 0.8570 (+8.25%) was the best of the first batch.
+- Follow-up: `no_holiday_base` (calendar/weather/station) L1 0.8627 (+7.80%),
+  Poisson 0.8475 (+8.69%); `no_holiday_tuned` (no holiday, busy shrinkage,
+  63 leaves, min child 80, colsample 0.8) **0.8410 (+10.10%)**, 6/6 folds
+  better — best L1 result; light tuning paid here (Poisson base 0.8448).
+
+### 15.4 Warning quality (v5, November snapshots)
+
+Warning evaluation on `v5` over November snapshots (2,631,017 evaluable of
+2,631,234 station-windows; 217 unevaluable; 1,269 windows; 10-minute sampling):
+any-event rate 14.9% (new events 4.1%); flagged 60.1%, precision 24.6% /
+recall 98.7%; critical precision 82.7% / recall 61.4%; new-any precision 6.6%
+/ recall 98.0%; mean p_empty 0.0117 vs 6.9% observed, mean p_full 0.0167 vs
+8.0% (under-calibrated); top-K priority lift 5.0×, p_empty 10.1×, p_full 9.7×,
+new-event priority lift 2.6×; naive current-imbalance top-K precision 91.4%.
+Inventory at horizon end (2-minute tolerance): 2,624,129 evaluable, 7,105
+missing/out-of-tolerance; bikes MAE 0.8999, docks MAE 0.8737, bias +0.0019 /
++0.0221. Lead-time sample (10–11 Nov, 94/93/91 windows): any recall 96.5% /
+93.9% / 89.1% at 30/60/120 min lead, critical recall 50.5% / 44.2% / 36.5%,
+top-K priority lift 4.51/4.09/3.77.
+
+### 15.5 Cold-start withheld stations
+
+2 folds, 30-min departures, 25% station screen, 80 stations withheld completely
+from train/validation and mapped to the unknown station code:
+
+| Variant | Mean MAE | Constant median baseline |
+| --- | ---: | ---: |
+| `calendar_only` | 0.7038 | 0.7038 |
+| `base_station` | 0.7087 | 0.7038 |
+| `plus_static` | 0.7106 | 0.7038 |
+
+Area/static features did not improve withheld stations on this screen; keep
+them optional and report the negative result. (Production wiring for genuinely
+new live station IDs to static context is also still needed.)
+
+### 15.6 Verification
+
+- `77 passed, 6 skipped` locally (skips need `BIKEFLOW_TEST_DATABASE_URL`);
+  `ruff check src tests` passes.
+- New tests cover all groups, static cached build, Poisson decision API,
+  calibration bins, rolling folds/evaluation, warning metrics/outcomes,
+  full-group API serving and cold-start evaluation.
+- No destructive raw-data action; `202611` and static/event caches are additive;
+  `main` and VPS services were not changed.
+
+
+---
+
+## 16. Sprint 3 completion and Sprint 1–3 compliance (24 December 2026, branch `feat/model-improvements`)
+
+Sprint 3 is implemented on branch `feat/model-improvements` (PR #30, not merged
+or deployed; VPS `main` continues serving `v5`). Full evidence:
+`reports/sprint3/REPORT.md` and `reports/sprint3/VERIFICATION.txt`.
+
+### 16.1 Security and robustness added
+
+- `src/bikeflow/auth.py`: HS256 JWT (stdlib), PBKDF2-HMAC-SHA256 password
+  hashing (`bikeflow hash-password`, `bikeflow generate-secret`),
+  `operator`/`admin` roles, protected routes, `/auth/token`, `/auth/me`,
+  `/admin/summary`, fail-closed secret/users-file config (mode 600, min 32-char
+  secret, no plaintext fields), thread-safe per-IP sliding-window rate limits
+  (120/min default; 10/min `/auth/token`) with 429/Retry-After/X-RateLimit
+  headers, security headers, input path/query/body validation.
+- React dashboard login/token/logout/session-expiry flow; detects
+  `auth_enabled: false` for local dev (`BIKEFLOW_AUTH_REQUIRED=0` only for
+  tests/dev).
+- `api.py`: corrupt model load and inference exceptions/non-finite output fall
+  back to historical offset tables with `model_fallback: true`; corrupt/missing
+  snapshots return 503 explicit unavailable state; capacity/closed/new/removed
+  station behavior tested.
+- `gbfs.py`/`collector.py`: station-information validation (IDs, lat/lon,
+  capacity) plus status disabled counts; metadata invalid counted/excluded;
+  stale feed/station flags; raw payloads preserved; poll insert idempotent.
+- `weather.py`: payload schema/timestamp/length/numeric/range validation.
+- `store.py`: prediction log extended with `expected_bikes`, `expected_docks`,
+  `state` + legacy SQLite/PostgreSQL migration (closes Sprint 1 logging
+  requirement); `evaluations` table + `bikeflow record-evaluation` persist
+  evaluation JSON summaries (Sprint 2 evaluation-records requirement).
+- `warning_eval.py`: intermediate-snapshot empty/full labels, existing vs new
+  failure split, unevaluable outcomes (`outcome_observed`), end-of-horizon
+  inventory estimate matching with tolerance
+  (`--snapshot-tolerance-minutes`, default 2) and inventory MAE/bias, and
+  `warning-lead-eval --lead-times 30 60 120` lead-time capture. Flow MAE
+  against released trip records remains separate (rolling/cold-start eval).
+
+### 16.2 Compliance audit (Sprints 1–3)
+
+Every requirement in `PLAN.md` (first/second working session, Sprint 1,
+Sprint 2, Sprint 3) is mapped to code/tests/evidence in
+`reports/sprint3/REPORT.md` §4. Notable fixes made during the audit:
+
+- Added expected state fields to the persisted prediction log.
+- Added weather payload validation, station-information validation and idempotent
+  poll insertion.
+- Added explicit inference-failure baseline fallback and corrupt/missing raw
+  snapshot tests.
+- Added end-of-horizon inventory evaluation with snapshot tolerance and
+  unevaluable/missing outcome handling.
+- Added lead-time warning evaluation and new-vs-existing failure reporting.
+- Added explicit tests for DST/window boundaries, temporal leakage, duplicate
+  ingestion, stale feeds, station additions/removals, capacity changes and
+  quantity bounds.
+- Documented staff rebalancing and censored-demand causal limitation.
+
+Known gaps not hidden: `v6` 1200-tree production training not run (branch
+candidates only), Postgres store tests require `BIKEFLOW_TEST_DATABASE_URL`
+(skipped locally without Docker), warning sampling every 10 minutes, in-memory
+per-process rate limits require shared storage if multiple API workers are used,
+and events cover sports only.

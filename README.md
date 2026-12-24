@@ -272,6 +272,139 @@ replay mode with an explicit REPLAY banner. New API endpoints:
 `/map`, `/stations/{id}`, `/stations/{id}/history`, `/replay`, and
 `/replay/{poll_id}`.
 
+## Sprint 3: evaluation, live state, decision models and new features
+
+### Rolling-origin and warning evaluation
+
+```sh
+# Six chronological folds; variants JSON controls feature groups/shrinkage/Poisson/ablation:
+uv run bikeflow rolling-eval --targets data/processed/v3 \
+  --variants reports/session-8/rolling_variants.json --folds 6 \
+  --weather-cache data/raw/weather_ext --area data/static/station_area_features.csv \
+  --events data/events/nyc_events.csv --out reports/session-8/rolling_eval.json
+
+# Score warning precision/recall/top-K/lift/calibration against archived snapshots:
+uv run bikeflow warning-eval --models data/models --version v5 --data-dir data \
+  --start 2026-11-04 --end 2026-12-01 --horizon 30 --sample-minutes 10 \
+  --weather-cache data/raw/weather_ext --out reports/session-8/warning_eval_30min.json
+uv run bikeflow warning-lead-eval --models data/models --version v5 --data-dir data \
+  --start 2026-11-10 --end 2026-11-12 --horizon 30 --lead-times 30 60 120
+
+# Withheld-station (brand-new station) evaluation:
+uv run bikeflow cold-start-eval --targets data/processed/v3 --holdout-fraction 0.15 \
+  --weather-cache data/raw/weather_ext --area data/static/station_area_features.csv \
+  --events data/events/nyc_events.csv --out reports/session-8/cold_start.json
+```
+
+Warning evaluation reads archived GBFS snapshots directly: each target window's
+issue state is the last snapshot before the window, and `went_empty`/`went_full`
+are observed from sampled snapshots inside the window. It reports flag
+precision/recall/F1, probability calibration (`mean_p_empty`, `mean_p_full` vs
+event rates), per-window top-K precision/recall/lift for priority, P(empty),
+P(full), and a naive current-imbalance baseline.
+
+### November overlap and live-state retrain
+
+```sh
+# Add 202611 to the existing 13-month targets without rescanning old months:
+uv run bikeflow extend-targets --previous data/processed/v2 \
+  --archive data/raw/trips/202611-citibike-tripdata.zip --month 202611 --out data/processed/v3
+
+# Build live features from archived snapshots (on the VPS where raw snapshots live):
+uv run bikeflow live-features --version v5 --start 2026-11-04 --end 2026-12-01 \
+  --horizon 30 --out data/processed/live_nov_30min.parquet
+uv run bikeflow live-features --version v5 --start 2026-11-04 --end 2026-12-01 \
+  --horizon 60 --out data/processed/live_nov_60min.parquet
+# Concatenate October 16-24 and November live files, then retrain and gate:
+uv run bikeflow train-live --version v5_nov_live --targets data/processed/v3 \
+  --live data/processed/live_2026_10-11_30min.parquet --horizon 30 --flow departures \
+  --weather-cache data/raw/weather_ext
+```
+
+The live feature set now includes `is_empty` and `is_full` at issue time in
+addition to bikes, docks, capacity, ratios and renting flag. November gives
+3.58M labelled 30-minute live rows (up from 0.87M); the November holdout gate
+result is in `reports/session-8/REPORT.md`.
+
+### Poisson decision models, shrinkage bins and new feature groups
+
+```sh
+# Calendar/weather groups as before, plus Poisson mean models for scoring,
+# per-hour or per-busy-quantile validation shrinkage, and tuning knobs:
+uv run bikeflow train --version v6 --targets data/processed/v3 \
+  --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 202611 \
+  --feature-groups calendar weather holiday station area daylight school events \
+  --weather-cache data/raw/weather_ext --offset median --shrinkage hour --poisson \
+  --area data/static/station_area_features.csv --events data/events/nyc_events.csv \
+  --trees 1200 --num-leaves 31 --min-child-samples 40 --colsample 0.9 --learning-rate 0.05
+
+# Static neighbourhood features from free, keyless sources (PLUTO, Census ACS,
+# LEHD LODES, TIGER gazetteer, OpenStreetMap via Overpass):
+uv run bikeflow static-features --out data/static/station_area_features.csv
+
+# Major-venue sports schedule (ESPN public JSON; concerts are not in this feed):
+uv run bikeflow events-fetch --out data/events/nyc_events.csv
+```
+
+When `--poisson` is used, `metadata.json` records `decision_model`; the API
+serves the Poisson mean boosters to the scoring layer (risk, probabilities,
+targets) while the L1 boosters remain the MAE reporting models. Legacy model
+directories without `decision_model` keep serving L1 unchanged. New feature
+groups are optional (`daylight` 4, `school` 2, `area` 10, `events` 3) and old
+`v5` metadata still rebuilds the same 27-column matrix.
+
+### Sprint 3 security and robustness
+
+```sh
+# Generate a signing secret and password hashes (never store plaintext passwords):
+uv run bikeflow generate-secret
+uv run bikeflow hash-password
+
+# Configure the API host environment (mode 600, never commit):
+# BIKEFLOW_AUTH_REQUIRED=1
+# BIKEFLOW_JWT_SECRET=<48+ chars>
+# BIKEFLOW_USERS_FILE=/etc/bikeflow-users.json
+# BIKEFLOW_RATE_LIMIT_PER_MINUTE=120
+# BIKEFLOW_AUTH_RATE_LIMIT_PER_MINUTE=10
+
+# Login and call a protected route:
+TOKEN=$(curl -s -X POST localhost:8000/auth/token -H 'Content-Type: application/json'   -d '{"username":"operator","password":"<password>"}' | python3 -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
+curl -s -H "Authorization: Bearer $TOKEN" 'localhost:8000/queue?horizon=30&limit=5'
+```
+
+- Roles: `operator`/`admin` protect `/stations*`, `/forecasts/*`, `/queue`,
+  `/map`, `/replay*`, `/auth/me`; `admin` additionally protects `/predictions`
+  and `/admin/summary`. `/health`, `/freshness`, `/auth/token`, `/docs` and the
+  dashboard login page are public. The React dashboard has a sign-in screen and
+  sends the bearer token on every API call.
+- Password hashing is PBKDF2-HMAC-SHA256 (>= 100,000 iterations); users files
+  must be mode 600 and plaintext password fields are rejected. Tokens are HS256
+  JWTs (stdlib implementation, no extra dependency); the API fails closed if
+  auth is required and the secret/users configuration is missing or insecure.
+- Input validation: typed/pattern/length/bounds checks on every path/query/body
+  parameter; malformed requests return 422; missing snapshots return 503 with
+  explicit unavailable state.
+- Rate limits: per-client sliding window (default 120/min; `/auth/token` 10/min
+  separate bucket) with `Retry-After` and `X-RateLimit-*` headers.
+- Inference failure fallback: if any booster/decision/live correction raises or
+  returns non-finite values, the API serves the historical per-key baseline
+  table, sets `model_fallback: true`, and keeps `/health` honest; missing or
+  corrupt snapshots return 503 rather than fabricated observations.
+- Local development/tests only: `BIKEFLOW_AUTH_REQUIRED=0` disables auth; the
+  default is enabled and production must configure the secret and users file.
+- Feed/weather validation: station information coordinates/capacity/schema,
+  status counts/flags/timestamps, stale-feed/station flags, weather payload
+  shape/timestamps/ranges; retries on transient HTTP failures.
+- Robustness tests cover missing/corrupt snapshots, inference failures, closed
+  and new/removed stations, capacity changes, duplicate ingestion, stale feeds,
+  DST/window boundaries, leakage checks and quantity bounds.
+
+Store an evaluation summary in the configured backend for audit:
+`uv run bikeflow record-evaluation --name warning_eval_30min --file reports/sprint3/warning_eval_30min.json`.
+
+Sprint 3 completion report and the Sprint 1–3 plan compliance matrix:
+`reports/sprint3/REPORT.md`; commands: `reports/sprint3/VERIFICATION.txt`.
+
 ## Data sources and interpretation
 
 - [Citi Bike trip data and data-use policy](https://citibikenyc.com/system-data)

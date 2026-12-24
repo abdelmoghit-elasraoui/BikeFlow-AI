@@ -28,13 +28,34 @@ CALENDAR_FEATURES = [
 ]
 HOLIDAY_FEATURES = ["is_holiday", "is_day_before_holiday", "is_day_after_holiday"]
 STATION_FEATURES = ["latitude", "longitude", "neighbours_500m"]
+DAYLIGHT_FEATURES = ["sunrise_minute", "sunset_minute", "daylight_minutes", "is_dark"]
+SCHOOL_FEATURES = ["is_school_day", "is_school_break"]
+AREA_FEATURES = [
+    "residents_500m",
+    "residents_1000m",
+    "jobs_500m",
+    "jobs_1000m",
+    "jobs_residents_ratio_500m",
+    "office_sqft_500m",
+    "subway_entrances_500m",
+    "parks_500m",
+    "waterfront_distance_m",
+    "university_500m",
+]
+EVENT_FEATURES = ["event_within_500m", "event_within_1000m", "event_soon_1000m"]
 GROUPS = {
     "calendar": CALENDAR_FEATURES,
     "weather": list(WEATHER_FEATURES),
     "holiday": HOLIDAY_FEATURES,
     "station": STATION_FEATURES,
+    "daylight": DAYLIGHT_FEATURES,
+    "school": SCHOOL_FEATURES,
+    "area": AREA_FEATURES,
+    "events": EVENT_FEATURES,
 }
-ALL_GROUPS = ("calendar", "weather", "holiday", "station")
+ALL_GROUPS = tuple(GROUPS)
+NYC_LATITUDE = 40.7128
+NYC_LONGITUDE = -74.0060
 
 
 def feature_columns(groups):
@@ -127,7 +148,61 @@ def add_holidays(frame, years=None):
     return frame
 
 
-def station_context(mapping_path, min_distance_m=500.0):
+def add_daylight(frame):
+    """Sunrise, sunset and darkness from the timestamp, computed offline.
+
+    NOAA's fractional-year approximation; accurate to a couple of minutes for
+    New York, which is all a demand feature needs. The station context keeps
+    the actual coordinates, but one city-wide solar curve is enough: the five
+    boroughs are within 0.25 degrees of latitude.
+    """
+    stamps_index = pd.DatetimeIndex(frame.window_start_utc).tz_convert("UTC")
+    utc_day = stamps_index.normalize().tz_localize(None)
+    day_of_year = stamps_index.dayofyear.to_numpy(np.float64)
+    lat = np.radians(NYC_LATITUDE)
+    gamma = 2 * np.pi / 365.0 * (day_of_year - 1 + 0.5)
+    eqtime = 229.18 * (
+        0.000075
+        + 0.001868 * np.cos(gamma)
+        - 0.032077 * np.sin(gamma)
+        - 0.014615 * np.cos(2 * gamma)
+        - 0.040849 * np.sin(2 * gamma)
+    )
+    decl = (
+        0.006918
+        - 0.399912 * np.cos(gamma)
+        + 0.070257 * np.sin(gamma)
+        - 0.006758 * np.cos(2 * gamma)
+        + 0.000907 * np.sin(2 * gamma)
+        - 0.002697 * np.cos(3 * gamma)
+        + 0.00148 * np.sin(3 * gamma)
+    )
+    zenith = np.radians(90.833)
+    cos_hour = (np.cos(zenith) - np.sin(lat) * np.sin(decl)) / (np.cos(lat) * np.cos(decl))
+    hour_angle = np.degrees(np.arccos(np.clip(cos_hour, -1.0, 1.0)))
+    solar_noon_utc_min = 720.0 - 4.0 * NYC_LONGITUDE - eqtime
+    sunrise_utc_min = solar_noon_utc_min - 4.0 * hour_angle
+    sunset_utc_min = solar_noon_utc_min + 4.0 * hour_angle
+    # Build timestamps on the UTC calendar day, then convert to NY clock.
+    sunrise = pd.DatetimeIndex(utc_day) + pd.to_timedelta(sunrise_utc_min, unit="m")
+    sunset = pd.DatetimeIndex(utc_day) + pd.to_timedelta(sunset_utc_min, unit="m")
+    sunrise_local = sunrise.tz_localize("UTC").tz_convert("America/New_York")
+    sunset_local = sunset.tz_localize("UTC").tz_convert("America/New_York")
+    frame["sunrise_minute"] = (
+        (sunrise_local.hour * 60 + sunrise_local.minute).astype("int16").to_numpy()
+    )
+    frame["sunset_minute"] = (
+        (sunset_local.hour * 60 + sunset_local.minute).astype("int16").to_numpy()
+    )
+    frame["daylight_minutes"] = (sunset - sunrise).total_seconds().to_numpy() / 60.0
+    frame["daylight_minutes"] = frame["daylight_minutes"].astype("float32")
+    stamps = pd.DatetimeIndex(frame.window_start_utc).tz_convert("UTC").tz_localize(None)
+    frame["is_dark"] = ((stamps < sunrise) | (stamps >= sunset)).astype("int8")
+    log(f"Features: daylight columns for {len(frame):,} rows")
+    return frame
+
+
+def station_context(mapping_path, min_distance_m=500.0, area_path=None):
     """Coordinates and nearby-station count for every matched trip station.
 
     A station's level is already in the per-key offset; coordinates matter
@@ -160,18 +235,31 @@ def station_context(mapping_path, min_distance_m=500.0):
             "neighbours_500m": neighbours.astype("int16"),
         }
     )
+    if area_path is not None:
+        area = pd.read_csv(Path(area_path), dtype={"station_id": str})
+        area["station_id"] = area.station_id.astype(str)
+        context = context.merge(area, on="station_id", how="left")
+        for name in AREA_FEATURES:
+            if name not in context:
+                context[name] = np.nan
+            context[name] = pd.to_numeric(context[name], errors="coerce").astype("float32")
     log(f"Features: station context for {len(context):,} stations")
     return context
 
 
-def add_station_context(frame, context):
-    """Assign coordinates and density by station code, in place."""
+def _context_positions(frame, context):
     context = context.sort_values("station_code")
     codes = context.station_code.to_numpy(np.int64)
     wanted = frame.station_code.to_numpy(np.int64)
     positions = np.searchsorted(codes, wanted)
     valid = positions < len(codes)
     valid[valid] = codes[positions[valid]] == wanted[valid]
+    return context, positions, valid
+
+
+def add_station_context(frame, context):
+    """Assign coordinates and density by station code, in place."""
+    context, positions, valid = _context_positions(frame, context)
     for name in STATION_FEATURES:
         values = np.full(len(frame), np.nan, dtype=np.float32)
         source = context[name].to_numpy(np.float32)
@@ -183,7 +271,88 @@ def add_station_context(frame, context):
     return frame
 
 
-def build(frame, groups, weather=None, context=None):
+def add_area_context(frame, context):
+    """Assign static area features by station code; unseen stations get NaN."""
+    if context is None:
+        raise ValueError("The area group needs station context with area columns")
+    context, positions, valid = _context_positions(frame, context)
+    for name in AREA_FEATURES:
+        if name not in context:
+            raise ValueError(f"Station context is missing area feature {name!r}")
+        values = np.full(len(frame), np.nan, dtype=np.float32)
+        source = pd.to_numeric(context[name], errors="coerce").to_numpy(np.float32)
+        values[valid] = source[positions[valid]]
+        frame[name] = values
+    log(f"Features: area context joined, {int((~valid).sum()):,} rows without a match")
+    return frame
+
+
+def _distance_from_point(lat1, lon1, lat2, lon2):
+    """Haversine distances in metres from one point to arrays of points."""
+    lat1, lon1, lat2, lon2 = map(np.radians, (lat1, lon1, lat2, lon2))
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+    a = np.sin(dlat / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin(dlon / 2) ** 2
+    return 2 * 6_371_000 * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
+
+
+def add_events(frame, events, context):
+    """Add event flags for nearby venues; events need context coordinates."""
+    for name in EVENT_FEATURES:
+        frame[name] = np.zeros(len(frame), dtype="int8")
+    if events is None:
+        raise ValueError("The events group needs an events frame")
+    if events.empty or frame.empty:
+        log("Features: events 0 windows")
+        return frame
+    if context is None or "latitude" not in context or "longitude" not in context:
+        raise ValueError("The events group needs station coordinates in station context")
+    required = {"venue", "latitude", "longitude", "start_utc", "end_utc"}
+    missing = required - set(events.columns)
+    if missing:
+        raise ValueError(f"Events frame is missing columns {sorted(missing)}")
+    events = events.copy()
+    events["start_utc"] = pd.to_datetime(events.start_utc, utc=True)
+    events["end_utc"] = pd.to_datetime(events.end_utc, utc=True)
+    windows_unique = np.sort(frame.window_start_utc.unique())
+    window_index = np.searchsorted(windows_unique, frame.window_start_utc.to_numpy())
+    context = context.sort_values("station_code")
+    codes = context.station_code.to_numpy(np.int64)
+    station_codes = frame.station_code.to_numpy(np.int64)
+    max_code = int(max(codes.max(initial=0), station_codes.max(initial=0))) + 2
+    code_lookup = np.full(max_code, -1, dtype=np.int64)
+    code_lookup[codes] = np.arange(len(codes))
+    positions = code_lookup[station_codes]
+    valid = positions >= 0
+    lat = np.nan_to_num(context.latitude.to_numpy(np.float64), nan=0.0)
+    lon = np.nan_to_num(context.longitude.to_numpy(np.float64), nan=0.0)
+    venues = events.groupby(["venue", "latitude", "longitude"], as_index=False)
+    for (venue, vlat, vlon), group in venues:
+        # distance from each context station to this venue
+        dist = _distance_from_point(vlat, vlon, lat, lon)
+        near500 = valid.copy()
+        near500[valid] = dist[positions[valid]] <= 500
+        near1000 = valid.copy()
+        near1000[valid] = dist[positions[valid]] <= 1000
+        active = np.zeros(len(windows_unique), dtype=bool)
+        soon = np.zeros(len(windows_unique), dtype=bool)
+        wins = pd.DatetimeIndex(windows_unique)
+        for row in group.itertuples(index=False):
+            start = pd.Timestamp(row.start_utc)
+            end = pd.Timestamp(row.end_utc)
+            active |= (wins >= start - pd.Timedelta(hours=1)) & (wins < end + pd.Timedelta(hours=1))
+            soon |= (wins >= start - pd.Timedelta(hours=3)) & (wins < start)
+        frame.loc[:, "event_within_500m"] |= (near500 & active[window_index]).astype("int8")
+        frame.loc[:, "event_within_1000m"] |= (near1000 & active[window_index]).astype("int8")
+        frame.loc[:, "event_soon_1000m"] |= (near1000 & soon[window_index]).astype("int8")
+    log(
+        f"Features: events {int(frame.event_within_1000m.sum()):,} active rows, "
+        f"{events.venue.nunique()} venues"
+    )
+    return frame
+
+
+def build(frame, groups, weather=None, context=None, events=None):
     """Apply every requested group, then check the matrix is complete."""
     groups = tuple(groups)
     if "calendar" in groups:
@@ -198,7 +367,31 @@ def build(frame, groups, weather=None, context=None):
         if context is None:
             raise ValueError("The station group needs station context")
         add_station_context(frame, context)
+    if "daylight" in groups:
+        add_daylight(frame)
+    if "school" in groups:
+        from .school_calendar import add_school_features
+
+        add_school_features(frame)
+    if "area" in groups:
+        add_area_context(frame, context)
+    if "events" in groups:
+        add_events(frame, events, context)
     missing = [name for name in feature_columns(groups) if name not in frame.columns]
     if missing:
         raise ValueError(f"Feature groups produced no columns for {missing}")
+    return frame
+
+
+EVENT_COLUMNS = ["venue", "latitude", "longitude", "start_utc", "end_utc"]
+
+
+def load_events(path=None):
+    """Load an event schedule CSV, or an empty frame of the right schema."""
+    if path is None or not Path(path).exists():
+        return pd.DataFrame(columns=EVENT_COLUMNS)
+    frame = pd.read_csv(path)
+    missing = set(EVENT_COLUMNS) - set(frame.columns)
+    if missing:
+        raise ValueError(f"Events file is missing columns {sorted(missing)}")
     return frame

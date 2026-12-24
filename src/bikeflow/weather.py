@@ -53,6 +53,55 @@ DERIVED_FEATURES = [
 RAW_FEATURES = [*BASE_FEATURES, *EXTENDED_FEATURES]
 WEATHER_FEATURES = [*RAW_FEATURES, *DERIVED_FEATURES]
 COLD_CELSIUS = 5.0
+# Plausible physical ranges for validation of incoming weather payloads.
+_WEATHER_RANGES = {
+    "temperature_2m": (-80.0, 60.0),
+    "apparent_temperature": (-100.0, 70.0),
+    "precipitation": (0.0, 1000.0),
+    "wind_speed_10m": (0.0, 500.0),
+    "relative_humidity_2m": (0.0, 100.0),
+    "cloud_cover": (0.0, 100.0),
+    "snow_depth": (0.0, 10000.0),
+    "visibility": (0.0, 1_000_000.0),
+    "wind_gusts_10m": (0.0, 700.0),
+    "dew_point_2m": (-100.0, 60.0),
+    "snowfall": (0.0, 1000.0),
+}
+
+
+def validate_weather_payload(payload):
+    """Validate the Open-Meteo hourly schema, timestamps and value ranges.
+
+    Raises ValueError for malformed payloads instead of silently turning bad
+    data into NaNs. Missing/null individual values are allowed (the API uses
+    null for unavailable measurements), but structural mismatches are not.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("hourly"), dict):
+        raise ValueError("Weather response has no hourly object")
+    hourly = payload["hourly"]
+    times = hourly.get("time")
+    if not isinstance(times, list) or not times:
+        raise ValueError("Weather hourly.time must be a non-empty list")
+    parsed = pd.to_datetime(times, utc=True, errors="coerce")
+    if parsed.isna().any():
+        raise ValueError("Weather hourly.time contains an invalid timestamp")
+    count = len(times)
+    for name in RAW_FEATURES:
+        if name not in hourly:
+            raise ValueError(f"Weather hourly payload missing {name}")
+        values = hourly[name]
+        if not isinstance(values, list) or len(values) != count:
+            raise ValueError(f"Weather hourly.{name} must be a list of length {count}")
+        low, high = _WEATHER_RANGES[name]
+        for value in values:
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"Weather hourly.{name} contains a non-numeric value")
+            number = float(value)
+            if not np.isfinite(number) or number < low or number > high:
+                raise ValueError(f"Weather hourly.{name} value {value!r} outside [{low}, {high}]")
+    return True
 
 
 def _request_json(url, attempts=3, timeout=40):
@@ -71,6 +120,7 @@ def _request_json(url, attempts=3, timeout=40):
 
 
 def _frame_from_payload(payload):
+    validate_weather_payload(payload)
     hourly = payload["hourly"]
     frame = pd.DataFrame(hourly)
     frame["time"] = pd.to_datetime(frame["time"], utc=True)

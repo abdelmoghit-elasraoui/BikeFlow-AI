@@ -8,7 +8,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from .gbfs import discover, epoch, get_json, stations, utc_now, validate_status
+from .gbfs import (
+    discover,
+    epoch,
+    get_json,
+    stations,
+    utc_now,
+    validate_information,
+    validate_status,
+)
 from .store import Store
 
 
@@ -19,7 +27,9 @@ def collect_once(root, discovery_url, store=None):
     feeds = discover(directory)
     information = get_json(feeds["station_information"])
     status = get_json(feeds["station_status"])
-    metadata = {s["station_id"]: s for s in stations(information)}
+    info_rows = stations(information)
+    invalid_information = {row.get("station_id") for row in info_rows if validate_information(row)}
+    metadata = {s["station_id"]: s for s in info_rows}
     rows = stations(status)
     payload = status["payload"]
     source_time = epoch(payload.get("last_updated"))
@@ -48,9 +58,11 @@ def collect_once(root, discovery_url, store=None):
     eligible_count = 0
     for row in rows:
         issues = validate_status(row)
-        invalid += bool(issues)
         if row["station_id"] not in metadata:
             issues.append("missing_metadata")
+        elif row["station_id"] in invalid_information:
+            issues.append("invalid_metadata")
+        invalid += bool(issues)
         try:
             age = now.timestamp() - epoch(row.get("last_reported"))
             if age > stale_after:

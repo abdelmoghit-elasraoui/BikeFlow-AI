@@ -140,6 +140,61 @@ def fit_shrinkage(base, residual, truth, step=0.05, maximum=1.5):
     return best_lambda
 
 
+def fit_shrinkage_bins(base, residual, truth, groups, global_weight, min_rows=250):
+    """Per-bin shrinkage weights with a minimum row count and fallback.
+
+    Each bin gets its own grid search on validation rows; sparse bins keep the
+    global weight so a handful of rows cannot overfit the calibration.
+    """
+    groups = np.asarray(groups)
+    weights = {}
+    for key in np.unique(groups):
+        mask = groups == key
+        if int(mask.sum()) < min_rows:
+            weights[str(key)] = float(global_weight)
+        else:
+            weights[str(key)] = fit_shrinkage(base[mask], residual[mask], truth[mask])
+    return weights
+
+
+def calibration_weight(entry, hours=None, base=None):
+    """Resolve the validation-fitted shrinkage weight for one or more rows.
+
+    ``entry`` is the value stored in metadata['calibration'][horizon][flow]:
+    either a float (global) or a dict with mode hour/busy. Returns a scalar or
+    an array matching ``hours``/``base``.
+    """
+    if not isinstance(entry, dict):
+        value = 1.0 if entry is None else float(entry)
+        return value
+    mode = entry.get("mode", "global")
+    global_weight = float(entry.get("global", 1.0))
+    if mode == "hour":
+        bins = entry.get("bins", {})
+        if hours is None:
+            return global_weight
+        keys = np.asarray(hours).astype(str)
+        values = np.array([float(bins.get(k, global_weight)) for k in np.unique(keys)])
+        lookup = dict(zip(np.unique(keys), values))
+        return np.array([lookup[k] for k in keys], dtype=np.float64)
+    if mode == "busy":
+        thresholds = entry.get("thresholds", [])
+        bins = entry.get("bins", {})
+        if base is None:
+            return global_weight
+        values = np.asarray(base, dtype=np.float64)
+        bucket = np.digitize(values, thresholds)
+        return np.array(
+            [float(bins.get(str(int(b)), global_weight)) for b in bucket],
+            dtype=np.float64,
+        )
+    return global_weight
+
+
+def fit_busy_thresholds(base_train, quantiles=(0.25, 0.5, 0.75)):
+    return [float(np.quantile(base_train, q)) for q in quantiles]
+
+
 def train_one(horizon, flow, frame, val_start, test_start, params, base, features):
     """Fit one pooled model on the residual around the per-key mean.
 
@@ -215,6 +270,76 @@ def mae(predictions, truth):
     )
 
 
+def poisson_predict(booster, features_frame, feature_names, base):
+    """Poisson mean prediction: base offset times exp(raw tree output).
+
+    LightGBM's Poisson objective works on the log link. We pass the per-key
+    offset as ``init_score`` so trees model the multiplicative correction on
+    top of the historical level; ``raw_score=True`` returns the tree part, not
+    the transformed mean, so the offset is applied explicitly here.
+    """
+    raw = booster.predict(features_frame[feature_names], raw_score=True)
+    return np.asarray(base, dtype=np.float64) * np.exp(raw)
+
+
+def train_poisson_model(
+    horizon,
+    flow,
+    frame,
+    val_start,
+    test_start,
+    params,
+    feature_names,
+    version_dir,
+    test,
+    truth,
+):
+    """Fit the Poisson-mean booster for scoring; returns its test MAE."""
+    val_ts = pd.Timestamp(val_start).to_datetime64()
+    test_ts = pd.Timestamp(test_start).to_datetime64()
+    windows = utc_naive(frame.window_start_utc)
+    train_mask = windows < val_ts
+    val_mask = (windows >= val_ts) & (windows < test_ts)
+    base_mean, key_means = per_row_key_offset(frame, horizon, val_start, flow, statistic="mean")
+    np.save(Path(version_dir) / f"{horizon}min_{flow}_poisson_base.npy", key_means)
+    offset = np.log(np.maximum(base_mean, 1e-6))
+    train_set = lgb.Dataset(
+        frame.loc[train_mask, feature_names],
+        label=frame.loc[train_mask, flow].to_numpy(np.float64),
+        init_score=offset[train_mask],
+        categorical_feature=["station_code"],
+        free_raw_data=False,
+    )
+    val_set = lgb.Dataset(
+        frame.loc[val_mask, feature_names],
+        label=frame.loc[val_mask, flow].to_numpy(np.float64),
+        init_score=offset[val_mask],
+        categorical_feature=["station_code"],
+        reference=train_set,
+        free_raw_data=False,
+    )
+    settings = {
+        **params,
+        "objective": "poisson",
+        "metric": "l2",
+        "boost_from_average": False,
+    }
+    log(f"Poisson {horizon}min {flow}: training")
+    booster = lgb.train(
+        settings,
+        train_set,
+        num_boost_round=int(params.get("n_estimators", 600)),
+        valid_sets=[val_set],
+        callbacks=[lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)],
+    )
+    test_base = base_mean[(windows >= test_ts)]
+    pred = poisson_predict(booster, test, feature_names, test_base)
+    poisson_mae = mae(pred, truth)
+    log(f"Poisson {horizon}min {flow}: test MAE {poisson_mae:.3f}")
+    booster.save_model(str(Path(version_dir) / f"{horizon}min_{flow}_poisson.txt"))
+    return poisson_mae
+
+
 def run_training(
     out_dir,
     models_dir,
@@ -227,8 +352,21 @@ def run_training(
     trees=600,
     offset_statistic="mean",
     calibrate=True,
+    shrinkage="global",
+    poisson=False,
+    area_path=None,
+    events_path=None,
+    extra_params=None,
 ):
-    """Train 4 models, compare against baseline v0, write artifacts + metrics."""
+    """Train 4 models, compare against baseline v0, write artifacts + metrics.
+
+    ``shrinkage`` selects validation-fitted calibration: global (one weight),
+    hour (one per local hour) or busy (one per baseline-flow quartile).
+    ``poisson`` also trains a Poisson-objective mean model per horizon/flow for
+    the scoring layer while the L1 models remain the MAE reference.
+    """
+    if shrinkage not in ("global", "hour", "busy"):
+        raise ValueError(f"Unknown shrinkage mode {shrinkage!r}")
     out_dir, models_dir = Path(out_dir), Path(models_dir)
     version_dir = models_dir / version
     version_dir.mkdir(parents=True, exist_ok=True)
@@ -254,6 +392,8 @@ def run_training(
     )
     weather_digest = None
     station_context_meta = None
+    station_columns_meta = None
+    events_meta = None
     params = {
         "n_estimators": trees,
         "learning_rate": 0.05,
@@ -271,8 +411,17 @@ def run_training(
         # (0.896) while the per-key median reaches 0.871 on the same rows.
         "objective": "regression_l1",
     }
+    if extra_params:
+        params.update(extra_params)
     metrics = {"generated_at": utc_now(), "version": version, "horizons": {}}
     calibration = {}
+    decision_models = {}
+    events_frame = None
+    if "events" in feature_groups:
+        if events_path is None or not Path(events_path).exists():
+            raise ValueError("The events group needs --events-path pointing to a CSV")
+        events_frame = pd.read_csv(events_path)
+        events_meta = {"source": str(events_path), "rows": int(len(events_frame))}
     dataset_hash = hashlib.sha256()
     station_mapping = {}
     unknown_code = 0
@@ -316,23 +465,37 @@ def run_training(
                     pd.util.hash_pandas_object(weather_frame, index=False).values.tobytes()
                 ).hexdigest()
         context = None
-        if "station" in feature_groups:
-            from .features import station_context
+        if "station" in feature_groups or "area" in feature_groups or "events" in feature_groups:
+            from .features import AREA_FEATURES, STATION_FEATURES, station_context
 
-            context = station_context(mapping_path)
+            context = station_context(mapping_path, area_path=area_path)
             context["station_code"] = context.station_id.map(mapping)
             context = context.dropna(subset=["station_code"])
             context["station_code"] = context.station_code.astype("int32")
             if station_context_meta is None:
-                station_context_meta = {
-                    str(int(row.station_code)): [
-                        round(float(row.latitude), 5),
-                        round(float(row.longitude), 5),
-                        int(row.neighbours_500m),
-                    ]
-                    for row in context.itertuples()
-                }
-        frame = features_build(frame, feature_groups, weather=weather_frame, context=context)
+                columns = list(STATION_FEATURES)
+                if "area" in feature_groups:
+                    columns.extend(AREA_FEATURES)
+                station_columns_meta = columns
+                station_context_meta = {}
+                for row in context.itertuples(index=False):
+                    values = []
+                    for name in columns:
+                        value = getattr(row, name, float("nan"))
+                        if name in ("neighbours_500m",):
+                            values.append(int(value) if pd.notna(value) else 0)
+                        elif name in ("latitude", "longitude"):
+                            values.append(round(float(value), 5))
+                        else:
+                            values.append(round(float(value), 4) if pd.notna(value) else None)
+                    station_context_meta[str(int(row.station_code))] = values
+        frame = features_build(
+            frame,
+            feature_groups,
+            weather=weather_frame,
+            context=context,
+            events=events_frame,
+        )
         feature_names = features_columns(feature_groups)
         del weather_frame
         log(f"Model {horizon}min: {len(feature_names)} features")
@@ -357,21 +520,53 @@ def run_training(
                 utc_naive(frame.window_start_utc) >= pd.Timestamp(val_start).to_datetime64()
             ) & (utc_naive(frame.window_start_utc) < pd.Timestamp(test_start).to_datetime64())
             residual = booster.predict(frame.loc[val_mask, feature_names])
-            shrinkage = 1.0
+            truth_val = frame.loc[val_mask, flow].to_numpy(np.float64)
+            base_val = base[val_mask]
+            global_weight = 1.0
             if calibrate:
-                shrinkage = fit_shrinkage(
-                    base[val_mask],
-                    residual,
-                    frame.loc[val_mask, flow].to_numpy(np.float64),
+                global_weight = fit_shrinkage(base_val, residual, truth_val)
+            if calibrate and shrinkage == "hour":
+                val_hours = frame.loc[val_mask, "hour"].to_numpy(np.int64)
+                bins = fit_shrinkage_bins(base_val, residual, truth_val, val_hours, global_weight)
+                entry = {
+                    "mode": "hour",
+                    "global": float(global_weight),
+                    "bins": {str(k): float(v) for k, v in bins.items()},
+                }
+            elif calibrate and shrinkage == "busy":
+                thresholds = fit_busy_thresholds(base[train_mask])
+                busy_bins = np.digitize(base_val, thresholds)
+                bins = fit_shrinkage_bins(base_val, residual, truth_val, busy_bins, global_weight)
+                entry = {
+                    "mode": "busy",
+                    "global": float(global_weight),
+                    "thresholds": thresholds,
+                    "bins": {str(k): float(v) for k, v in bins.items()},
+                }
+            else:
+                entry = float(global_weight)
+            calibration.setdefault(f"{horizon}min", {})[flow] = entry
+            log(
+                f"Model {horizon}min {flow}: shrinkage "
+                + (
+                    f"{global_weight:.2f}"
+                    if not isinstance(entry, dict)
+                    else f"{shrinkage} mode, global {global_weight:.2f}"
                 )
-            calibration.setdefault(f"{horizon}min", {})[flow] = float(shrinkage)
-            log(f"Model {horizon}min {flow}: shrinkage {shrinkage:.2f}")
-            del base, key_means, residual
+            )
+            del base, key_means, residual, base_val, truth_val
             model_path = version_dir / f"{horizon}min_{flow}.txt"
             booster.booster_.save_model(str(model_path))
-            model_pred = test.base.to_numpy() + calibration[f"{horizon}min"][
-                flow
-            ] * booster.predict(test[feature_names])
+            weights_test = calibration_weight(
+                entry,
+                hours=test.hour.to_numpy(np.int64)
+                if isinstance(entry, dict) and entry.get("mode") == "hour"
+                else None,
+                base=test.base.to_numpy()
+                if isinstance(entry, dict) and entry.get("mode") == "busy"
+                else None,
+            )
+            model_pred = test.base.to_numpy() + weights_test * booster.predict(test[feature_names])
             base_pred = pd.Series(
                 [
                     baselines[flow].get((str(s), int(wd), int(slot)), 0.0)
@@ -385,6 +580,20 @@ def run_training(
             truth = test[flow].values
             model_mae = mae(model_pred, truth)
             base_mae = mae(base_pred, truth)
+            poisson_mae = None
+            if poisson:
+                poisson_mae = train_poisson_model(
+                    horizon,
+                    flow,
+                    frame,
+                    val_start,
+                    test_start,
+                    params,
+                    feature_names,
+                    version_dir,
+                    test,
+                    truth,
+                )
             busy_ids = (
                 frame.loc[
                     utc_naive(frame.window_start_utc) < pd.Timestamp(test_start).to_datetime64(),
@@ -411,7 +620,15 @@ def run_training(
                 "station_categories": len(mapping),
                 "unknown_station_code": int(unknown),
                 "model_file": model_path.name,
+                **({"poisson_model_mae": poisson_mae} if poisson_mae is not None else {}),
             }
+            if poisson:
+                decision_models[f"{horizon}min"] = decision_models.get(f"{horizon}min", {})
+                decision_models[f"{horizon}min"][flow] = {
+                    "objective": "poisson",
+                    "model_file": f"{horizon}min_{flow}_poisson.txt",
+                    "base_file": f"{horizon}min_{flow}_poisson_base.npy",
+                }
         metrics["horizons"][f"{horizon}min"] = horizon_metrics
         # Free this horizon before the next load; keeping both frames alive
         # doubles peak memory at 13-month scale.
@@ -425,15 +642,23 @@ def run_training(
         "feature_columns": feature_names,
         "feature_groups": list(feature_groups),
         "calibration": calibration,
+        "shrinkage_mode": shrinkage,
         "station_context": station_context_meta,
+        "station_columns": station_columns_meta,
+        "events": events_meta,
+        "decision_model": (
+            {"objective": "poisson", "models": decision_models} if poisson else None
+        ),
         "weather": (
             {
                 "source": "open-meteo historical forecast",
-                "variables": feature_names[len(features_columns(["calendar"])) :],
+                "variables": __import__(
+                    "bikeflow.weather", fromlist=["WEATHER_FEATURES"]
+                ).WEATHER_FEATURES,
                 "cache": str(weather_cache),
                 "digest": weather_digest,
             }
-            if weather
+            if "weather" in feature_groups
             else None
         ),
         "station_codes": station_mapping,
