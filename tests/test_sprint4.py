@@ -3,6 +3,7 @@
 import json
 
 import pandas as pd
+import pytest
 
 from bikeflow.model import run_training
 from bikeflow.monitoring import drift_check, log_experiment, promotion_gate
@@ -104,3 +105,40 @@ def test_promotion_gate_evaluates_same_window_and_can_accept_or_reject(tiny_data
     assert rejected["accepted"] is False
     assert rejected["checks"]["overall_improvement"] is False
     assert json.loads((tmp_path / "gate_reject.json").read_text())["accepted"] is False
+
+
+def test_tile_proxy_caches_and_validates_coordinates(tmp_path):
+    from bikeflow.tiles import TileError, TileProxy
+
+    proxy = TileProxy(tmp_path / "tiles")
+    calls = []
+    proxy.download = lambda url: calls.append(url) or b"\x89PNG\r\n\x1a\nfake"
+    first = proxy.get(12, 1205, 1539)
+    second = proxy.get(12, 1205, 1539)
+    assert first == second and len(calls) == 1
+    with pytest.raises(ValueError):
+        proxy.get(25, 0, 0)
+    with pytest.raises(ValueError):
+        proxy.get(2, 4, 0)
+    failing = TileProxy(tmp_path / "empty")
+    failing.download = lambda url: (_ for _ in ()).throw(TileError("down"))
+    with pytest.raises(TileError):
+        failing.get(0, 0, 0)
+
+
+def test_tile_route_serves_same_origin_image_without_auth(tiny_dataset, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from bikeflow.api import create_app
+    from bikeflow.model import run_training
+
+    run_training(tiny_dataset, tmp_path / "models", "vtile", months=("tiny",))
+    app = create_app(tmp_path / "models" / "vtile", tmp_path / "data")
+    app.state.tile_proxy.download = lambda url: b"\x89PNG\r\n\x1a\nfake"
+    client = TestClient(app)
+    response = client.get("/tiles/12/1205/1539.png")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert "max-age" in response.headers["cache-control"]
+    assert client.get("/tiles/25/0/0.png").status_code == 422
+    assert client.get("/tiles/1/99/99.png").status_code == 404

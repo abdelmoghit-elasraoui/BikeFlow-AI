@@ -2,7 +2,6 @@ import { useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { STATE_COLORS, STATE_LABELS, RECOMMENDATION_LABELS } from '../api.js'
-import boroughs from '../nyc_boroughs.json'
 
 const NYC = [40.73, -73.95]
 
@@ -16,26 +15,12 @@ export default function StationMap({ stations, selectedId, onSelect, height = '1
   useEffect(() => {
     if (mapRef.current) return undefined
     const map = L.map(containerRef.current, { preferCanvas: true, zoomControl: true }).setView(NYC, 12)
-    const tileUrl = import.meta.env.VITE_BASEMAP_URL
-    if (tileUrl) {
-      L.tileLayer(tileUrl, {
-        maxZoom: 19,
-        attribution: '&copy; OpenStreetMap contributors',
-      }).addTo(map)
-    } else {
-      // Locally bundled NYC borough boundaries: no tile-provider API keys,
-      // watermarks or volunteer-server blocking on the public demo.
-      L.geoJSON(boroughs, {
-        interactive: false,
-        style: {
-          color: '#94a3b8',
-          weight: 1,
-          fillColor: '#f8fafc',
-          fillOpacity: 1,
-        },
-      }).addTo(map)
-      map.attributionControl.addAttribution('Borough boundaries &copy; NYC Open Data')
-    }
+    const tileUrl = import.meta.env.VITE_BASEMAP_URL || '/tiles/{z}/{x}/{y}.png'
+    L.tileLayer(tileUrl, {
+      maxZoom: 19,
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    }).addTo(map)
     layerRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
     return () => {

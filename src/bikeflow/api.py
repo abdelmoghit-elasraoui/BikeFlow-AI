@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi import Path as ApiPath
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -32,6 +32,7 @@ from .live import CORRECTION_FEATURES, serving_features
 from .model import calibration_weight, feature_columns, poisson_predict
 from .scoring import classify_stations, score_stations
 from .store import Store
+from .tiles import TileError, TileProxy
 from .weather import load_live
 
 _state_lock = threading.Lock()
@@ -223,6 +224,8 @@ def create_app(
     )
     limiter = RateLimiter(api_limit)
     login_limiter = RateLimiter(login_limit)
+    tile_limiter = RateLimiter(max(api_limit * 5, 300))
+    tile_proxy = TileProxy(data_dir / "tile_cache")
     operator_dependency = auth_manager.require_operator
     admin_dependency = auth_manager.require_admin
     models = load_models(models_dir)
@@ -329,6 +332,7 @@ def create_app(
     app.state.base_tables = base_tables
     app.state.live_models = live_models
     app.state.auth = auth_manager
+    app.state.tile_proxy = tile_proxy
     app.state.rate_limit_per_minute = api_limit
     cache = {}
     raw_cache = {}
@@ -581,6 +585,25 @@ def create_app(
             "rate_limit_per_minute": api_limit,
             "auth_rate_limit_per_minute": login_limit,
         }
+
+    @app.get("/tiles/{z}/{x}/{y}.png", include_in_schema=False)
+    def map_tile(
+        z: int = ApiPath(..., ge=0, le=19),
+        x: int = ApiPath(..., ge=0),
+        y: int = ApiPath(..., ge=0),
+    ):
+        try:
+            data = tile_proxy.get(z, x, y)
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from error
+        except TileError as error:
+            LOGGER.warning("Map tile upstream failed: %s", error)
+            raise HTTPException(502, "Map tile upstream unavailable") from error
+        return Response(
+            content=data,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400, immutable"},
+        )
 
     @app.get("/health")
     def health():
@@ -909,7 +932,16 @@ def create_app(
             "/openapi.json",
             "/favicon.ico",
         )
-        if not is_asset:
+        if path.startswith("/tiles/"):
+            client = request.client.host if request.client else "unknown"
+            allowed, remaining, retry_after = tile_limiter.allow(client)
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Tile rate limit exceeded. Retry later."},
+                    headers={"Retry-After": str(retry_after)},
+                )
+        elif not is_asset:
             client = request.client.host if request.client else "unknown"
             bucket = login_limiter if path == "/auth/token" else limiter
             allowed, remaining, retry_after = bucket.allow(client)
