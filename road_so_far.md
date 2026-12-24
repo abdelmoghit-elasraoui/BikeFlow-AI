@@ -1515,3 +1515,46 @@ candidates only), Postgres store tests require `BIKEFLOW_TEST_DATABASE_URL`
 (skipped locally without Docker), warning sampling every 10 minutes, in-memory
 per-process rate limits require shared storage if multiple API workers are used,
 and events cover sports only.
+
+
+---
+
+## 17. Sprint 4 — cloud and industrialization (24 December 2026)
+
+- Merged Sprint 3 PR #30 into `main`, configured VPS JWT auth (generated
+  secret/users file `/etc/bikeflow-users.json` mode 600 owned by bikeflow;
+  credentials in root-only `/root/bikeflow-sprint3-credentials.txt`), deployed
+  login dashboard, verified protected roles/rate limits/inference fallback and
+  PostgreSQL migration on production.
+- Restored/tracked `.github/workflows/checks.yml`, `deploy.yml`, `collect.yml`,
+  `audit.yml`; added Docker multi-stage build + Compose stack (postgres, api,
+  collector, weather, prune, trainer profile, optional MLflow/Airflow profile
+  and DAG). CI passed (Python/dashboard/compose/Docker image build/smoke);
+  deploy workflow synced `main`, copied dashboard, restarted services and
+  verified health (run 51552140827).
+- Public access: provider NAT does not forward ports 80/443 (Caddy HTTP-01
+  failed), so Caddy was disabled and Cloudflare quick tunnel
+  (`ops/bikeflow-public.service`) provides public HTTPS with JWT login
+  enforced; quick-tunnel URL is ephemeral unless a named tunnel/domain is set.
+- Backups: `ops/backup.sh` and daily timer; archive with PostgreSQL dump,
+  models/reports and SHA256SUMS copied off-host to `backups/` on the Mac and
+  verified by checksum; restore drill into a temporary PostgreSQL database
+  passed. Raw snapshot backup is opt-in (`BIKEFLOW_BACKUP_RAW=1`, rclone/S3
+  remote) and remains dependent on object-storage credentials.
+- Drift: `bikeflow drift-check` + daily systemd timer writes
+  `data/drift_latest.json` and an `evaluations` row.
+- MLOps: `bikeflow log-experiment` writes versioned experiment records (and
+  optional MLflow logging), `bikeflow promotion-gate` compares candidate vs
+  active on identical chronological rows. Demonstrated accepted candidate
+  (`v5` vs `v1`, +21.49% mean MAE improvement, all checks pass) and rejected
+  candidate (`v4` vs `v5`, only +0.04% improvement below 0.5% threshold).
+- Active model/rollback: `ops/bikeflow-api.service` reads
+  `data/active_model`; `ops/activate-model.sh` validates and switches
+  atomically; rollback drill recorded in `reports/sprint4/REPORT.md`.
+- Full 1200-tree `v6` candidate training was started locally but cancelled
+  after the first flow remained in training for >10 minutes (expected
+  multi-hour run); no partial artifacts were kept and production remains `v5`.
+  The Compose trainer profile and Airflow DAG are the scheduled path for it.
+- Remaining known limits: quick-tunnel URL is ephemeral; raw snapshots not
+  off-host backed up without object-storage credentials; optional MLflow/
+  Airflow profiles were config-validated but not run on the 3GB VPS.

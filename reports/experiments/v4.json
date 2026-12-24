@@ -1,0 +1,159 @@
+{
+  "generated_at": "2026-12-24T09:11:57.737678+00:00",
+  "version": "v4",
+  "dataset_hash": "d45c57612a51086344210ad524b24b21b28611da4ce28d18f57771385afbef81",
+  "months": [
+    "202510",
+    "202511",
+    "202512",
+    "202601",
+    "202602",
+    "202603",
+    "202604",
+    "202605",
+    "202606",
+    "202607",
+    "202608",
+    "202609",
+    "202610"
+  ],
+  "feature_groups": [
+    "calendar",
+    "weather",
+    "holiday",
+    "station"
+  ],
+  "feature_columns": [
+    "station_code",
+    "weekday",
+    "hour",
+    "minute_slot",
+    "is_weekend",
+    "day_of_year",
+    "temperature_2m",
+    "apparent_temperature",
+    "precipitation",
+    "wind_speed_10m",
+    "relative_humidity_2m",
+    "cloud_cover",
+    "snow_depth",
+    "visibility",
+    "wind_gusts_10m",
+    "dew_point_2m",
+    "snowfall",
+    "is_precipitating",
+    "is_cold",
+    "rain_last_3h",
+    "temp_anomaly_30d",
+    "is_holiday",
+    "is_day_before_holiday",
+    "is_day_after_holiday",
+    "latitude",
+    "longitude",
+    "neighbours_500m"
+  ],
+  "params": {
+    "n_estimators": 600,
+    "learning_rate": 0.05,
+    "num_leaves": 31,
+    "min_child_samples": 40,
+    "subsample": 0.9,
+    "subsample_freq": 1,
+    "colsample_bytree": 0.9,
+    "reg_lambda": 1.0,
+    "random_state": 42,
+    "n_jobs": 4,
+    "verbose": -1,
+    "objective": "regression_l1"
+  },
+  "calibration": {
+    "30min": {
+      "departures": 1.5,
+      "arrivals": 1.5
+    },
+    "60min": {
+      "departures": 1.5,
+      "arrivals": 1.5
+    }
+  },
+  "decision_model": null,
+  "metrics": {
+    "generated_at": "2026-11-20T08:19:28.256540+00:00",
+    "version": "v4",
+    "horizons": {
+      "30min": {
+        "val_start": "2026-10-06",
+        "test_start": "2026-10-20",
+        "flows": {
+          "departures": {
+            "model_mae": 0.8658729554259946,
+            "baseline_mae": 0.8957571799757892,
+            "improvement_pct": 3.336197042886363,
+            "busy50_model_mae": 3.264323784871543,
+            "busy50_baseline_mae": 3.260308338945006,
+            "test_windows": 1294896,
+            "best_iteration": 172,
+            "station_categories": 2130,
+            "unknown_station_code": 2130,
+            "model_file": "30min_departures.txt"
+          },
+          "arrivals": {
+            "model_mae": 0.8649357217957062,
+            "baseline_mae": 0.8974171573547463,
+            "improvement_pct": 3.6194355426391995,
+            "busy50_model_mae": 3.237697857932401,
+            "busy50_baseline_mae": 3.2703007968574638,
+            "test_windows": 1294896,
+            "best_iteration": 600,
+            "station_categories": 2130,
+            "unknown_station_code": 2130,
+            "model_file": "30min_arrivals.txt"
+          }
+        }
+      },
+      "60min": {
+        "val_start": "2026-10-06",
+        "test_start": "2026-10-20",
+        "flows": {
+          "departures": {
+            "model_mae": 1.3976379364501683,
+            "baseline_mae": 1.4682291789363888,
+            "improvement_pct": 4.8079171493756885,
+            "busy50_model_mae": 5.208531112181966,
+            "busy50_baseline_mae": 5.743549427609427,
+            "test_windows": 647448,
+            "best_iteration": 600,
+            "station_categories": 2130,
+            "unknown_station_code": 2130,
+            "model_file": "60min_departures.txt"
+          },
+          "arrivals": {
+            "model_mae": 1.4023308854739989,
+            "baseline_mae": 1.4762783072481078,
+            "improvement_pct": 5.009043444657291,
+            "busy50_model_mae": 5.1852266308561665,
+            "busy50_baseline_mae": 5.798342334455667,
+            "test_windows": 647448,
+            "best_iteration": 600,
+            "station_categories": 2130,
+            "unknown_station_code": 2130,
+            "model_file": "60min_arrivals.txt"
+          }
+        }
+      }
+    }
+  },
+  "live_metrics": null,
+  "artifact_hashes": {
+    "30min_arrivals.txt": "71c257bb74aed1311bffe4c68c1c1376a6341a43fd64beefb97a6f5c62fcfbea",
+    "30min_arrivals_base.npy": "44e70479fd8738aa894509fba0558c45d9a59bc4a9b3a5927574f063d152116b",
+    "30min_departures.txt": "8399eda111a2c2f244fc7212c38aef5edbdc8d6baaf1b04b67106a28791c7a55",
+    "30min_departures_base.npy": "d3693456bb77c05292c538d2f223ad9d9b27015331c93acf00a5fc9f7257e9a7",
+    "60min_arrivals.txt": "3824b651f5957a60571667d66dbf53efdd58da9a3a118f6a4902988851121dd6",
+    "60min_arrivals_base.npy": "a5bcaef5824d63ba0241cc3176d27c81cb51c9f9e0b88acc2e09ec8d0280254f",
+    "60min_departures.txt": "17174336b3edfcba274f4ba2a5d9f7b1f8ecc59a4336e7b8f009baa940794124",
+    "60min_departures_base.npy": "63946ed076c5087464dcb7dea363e995cb376b01e37ff6ce837dfadbf4103d01",
+    "metadata.json": "99bc049cd5efdeb047687261f23a3f6f23c4ac5af3d606274e5022a07227741b",
+    "metrics.json": "3f067650c531086c5293485e452e4a4700ff3b28dc1d450a2225c0f03f60de10"
+  }
+}

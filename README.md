@@ -405,6 +405,51 @@ Store an evaluation summary in the configured backend for audit:
 Sprint 3 completion report and the Sprint 1–3 plan compliance matrix:
 `reports/sprint3/REPORT.md`; commands: `reports/sprint3/VERIFICATION.txt`.
 
+## Sprint 4: deployment, CI/CD, Docker and MLOps
+
+```sh
+# Production image + stack (required env: POSTGRES_PASSWORD, BIKEFLOW_JWT_SECRET, BIKEFLOW_USERS_JSON)
+cp .env.docker.example .env.docker
+docker compose --env-file .env.docker config --quiet
+docker compose --env-file .env.docker up -d --build
+# Optional jobs and orchestration profiles:
+docker compose --env-file .env.docker --profile jobs run --rm trainer
+docker compose --env-file .env.docker --profile mlops up -d mlflow airflow
+
+# Backups (database + models + reports + checksums; raw snapshots opt-in):
+BIKEFLOW_BACKUP_RAW=0 ops/backup.sh
+# Drift check, experiment record, promotion gate:
+uv run bikeflow drift-check --out data/drift_latest.json
+uv run bikeflow log-experiment --version v5
+uv run bikeflow promotion-gate --candidate v5 --active v4 --targets data/processed/v3 \
+  --start 2026-11-18 --end 2026-12-02 --out reports/sprint4/promotion.json
+```
+
+- **CI/CD:** `.github/workflows/checks.yml` runs Python tests/lint, dashboard
+  build, Compose validation and Docker image build/smoke; `.github/workflows/
+  deploy.yml` builds the dashboard, syncs the VPS to `origin/main`, copies
+  `dashboard/dist`, restarts services and verifies `/health` and `/dashboard/`
+  using GitHub repository secrets (no secrets in Git).
+- **Public access:** the VPS is behind provider NAT that does not forward
+  80/443, so a Cloudflare quick tunnel (`ops/bikeflow-public.service`) provides
+  HTTPS public access to the authenticated API/dashboard; for a permanent
+  domain use a named tunnel or provider port-forward/reverse proxy with TLS.
+- **Active model & rollback:** `ops/bikeflow-api.service` reads
+  `/srv/bikeflow/data/active_model` (default `v5`); `ops/activate-model.sh
+  <version>` validates artifacts, switches atomically and restarts; previous
+  version is stored in `data/previous_model`.
+- **MLOps:** `reports/experiments/<version>.json` records params, dataset hash,
+  metrics and artifact hashes (optional MLflow logging when
+  `BIKEFLOW_MLFLOW_TRACKING_URI` is set); promotion gate compares candidate vs
+  active on identical recent chronological rows (overall improvement, slice and
+  busy50 regression caps, finite/valid outputs) and writes a versioned report +
+  evaluation record; drift checks cover freshness, station drops, stale/invalid
+  rates and weather archive age.
+- **Backups:** `ops/backup.sh` + `ops/bikeflow-backup.timer`; verified restore
+  into a temporary PostgreSQL database; raw archive backup is opt-in because
+  of size and needs an object-storage remote (`BIKEFLOW_BACKUP_REMOTE`).
+- Full detail: `reports/sprint4/REPORT.md`; commands: `reports/sprint4/VERIFICATION.txt`.
+
 ## Data sources and interpretation
 
 - [Citi Bike trip data and data-use policy](https://citibikenyc.com/system-data)

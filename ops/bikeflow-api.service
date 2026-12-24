@@ -7,7 +7,7 @@ User=bikeflow
 WorkingDirectory=/srv/bikeflow
 Environment=BIKEFLOW_DATA_DIR=/srv/bikeflow/data
 EnvironmentFile=-/etc/bikeflow.env
-ExecStart=/srv/bikeflow/.venv/bin/bikeflow serve --version v5 --host 127.0.0.1 --port 8000
+ExecStart=/bin/sh -c 'V=$(cat /srv/bikeflow/data/active_model 2>/dev/null || echo v5); exec /srv/bikeflow/.venv/bin/bikeflow serve --version "$V" --host 127.0.0.1 --port 8000'
 Restart=always
 RestartSec=10
 

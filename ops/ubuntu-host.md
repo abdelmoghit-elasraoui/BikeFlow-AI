@@ -256,3 +256,80 @@ browser; sign out clears it.
 Rate limits are in-memory per API process (the systemd unit runs one uvicorn
 worker); `/auth/token` has its own stricter bucket. `BIKEFLOW_AUTH_REQUIRED=0`
 is intended only for local tests/development and must not be used on the VPS.
+
+## Sprint 4 deployment, public access and operations (24 December 2026)
+
+### Public HTTPS access
+
+The host is behind provider NAT: inbound TCP 80/443 is not forwarded, so
+Caddy/Let's Encrypt HTTP-01 cannot obtain a certificate (it was installed for a
+test and disabled). Public access uses a Cloudflare quick tunnel, which needs no
+inbound port or account and terminates HTTPS at Cloudflare:
+
+```bash
+cp ops/bikeflow-public.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now bikeflow-public.service
+systemctl is-active bikeflow-public.service
+# Read the current URL (changes if cloudflared restarts):
+journalctl -u bikeflow-public --no-pager | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1
+```
+
+The tunnel forwards to `http://127.0.0.1:8000` where `bikeflow-api` binds.
+Authentication remains enforced (`BIKEFLOW_AUTH_REQUIRED=1`), so the public
+dashboard shows the login screen and protected API routes return 401 without a
+token. For a permanent custom domain, replace the quick tunnel with a
+Cloudflare named tunnel or a provider port-forward/reverse proxy with TLS.
+
+### Active model activation and rollback
+
+`ops/bikeflow-api.service` reads `/srv/bikeflow/data/active_model` (default
+`v5` when absent). Validate and switch atomically with:
+
+```bash
+sudo /srv/bikeflow/ops/activate-model.sh v6
+# health/version check; previous version is recorded in data/previous_model
+sudo /srv/bikeflow/ops/activate-model.sh v5   # rollback
+```
+
+### Backups
+
+`ops/backup.sh` dumps PostgreSQL (or copies SQLite), archives models, manifests,
+static/event data and reports, writes `SHA256SUMS`, and optionally uploads via
+`rclone`/`aws s3` when `BIKEFLOW_BACKUP_REMOTE` is set. Raw GBFS snapshots are
+several GB and are opt-in with `BIKEFLOW_BACKUP_RAW=1`; configure an object
+storage remote for off-host raw copies. Timers:
+
+```bash
+cp ops/bikeflow-backup.service ops/bikeflow-backup.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now bikeflow-backup.timer
+systemctl start bikeflow-backup.service
+ls -lh /srv/bikeflow-backups/
+```
+
+Off-host copy example: `scp -qr bikeflow:/srv/bikeflow-backups/<dir> backups/`
+and verify `sha256sum -c SHA256SUMS`. A backup was restored into a temporary
+PostgreSQL database to verify row counts.
+
+### Drift checks
+
+```bash
+cp ops/bikeflow-drift.service ops/bikeflow-drift.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now bikeflow-drift.timer
+systemctl start bikeflow-drift.service
+cat /srv/bikeflow/data/drift_latest.json
+```
+
+Checks poll freshness, station-count drop, stale/invalid station percentage and
+live weather archive freshness; each result is stored as an `evaluations` row.
+
+### CI/CD and Docker
+
+`.github/workflows/checks.yml` runs Python tests/lint, dashboard build and
+`docker compose config`; `.github/workflows/deploy.yml` builds the dashboard,
+runs `git fetch/reset --hard origin/main` on the VPS, copies the built dist,
+restarts services and verifies `/health`/`/dashboard/` using repository secrets
+`VPS_HOST`, `VPS_USER`, `VPS_PORT`, `VPS_SSH_KEY`. `Dockerfile` builds the
+frontend and Python runtime; `docker-compose.yml` defines postgres, api,
+collector, weather, prune, trainer (profile `jobs`), and optional MLflow/Airflow
+(profile `mlops`, Airflow image built from `docker/airflow.Dockerfile`).

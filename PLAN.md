@@ -235,6 +235,22 @@ Completion evidence: peer-review issues resolved, tested failure handling, prote
 
 ## Sprint 4 cloud and industrialization
 
+**Sprint 4 delivered 24 December 2026.** Docker packaging (multi-stage
+frontend+API image, Compose stack for postgres/api/collector/weather/prune/
+trainer and optional MLflow/Airflow profiles), GitHub Actions CI and SSH deploy
+workflow (checks passed, deployment verified), public HTTPS access through a
+Cloudflare quick tunnel with JWT auth enforced, off-host backup copy with
+SHA-256 verification and PostgreSQL restore drill, drift-check systemd timer,
+lightweight experiment registry/promotion gate (accepted and rejected
+candidates demonstrated), active-model activation/rollback tooling, and
+public-access/backup/rollback runbooks. Reports: `reports/sprint4/REPORT.md`,
+`reports/sprint4/VERIFICATION.txt`. Known limits: raw-snapshot off-host backup
+needs object-storage credentials (`ops/backup.sh` supports rclone/S3 opt-in);
+quick-tunnel URL changes on restart unless a named tunnel/domain is configured;
+full 1200-tree `v6` candidate training is still a scheduled job rather than a
+completed local run.
+
+
 Teacher milestones: Sessions 10–11.
 
 - Finalize Docker packaging for frontend, FastAPI, PostgreSQL, Airflow, and MLflow. Use persistent volumes and private access for internal services.
