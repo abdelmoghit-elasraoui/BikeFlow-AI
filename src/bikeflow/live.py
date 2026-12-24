@@ -218,10 +218,7 @@ def _calendar_prediction(frame, models_dir, horizon, flow):
     # global mean, and the index is clamped for the same reason.
     base = table[np.minimum(key, len(table) - 1)]
     decision = (
-        (metadata.get("decision_model") or {})
-        .get("models", {})
-        .get(f"{horizon}min", {})
-        .get(flow)
+        (metadata.get("decision_model") or {}).get("models", {}).get(f"{horizon}min", {}).get(flow)
     )
     if decision:
         decision_path = models_dir / decision["model_file"]

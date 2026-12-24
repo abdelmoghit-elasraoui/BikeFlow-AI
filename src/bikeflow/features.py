@@ -189,11 +189,11 @@ def add_daylight(frame):
     sunrise_local = sunrise.tz_localize("UTC").tz_convert("America/New_York")
     sunset_local = sunset.tz_localize("UTC").tz_convert("America/New_York")
     frame["sunrise_minute"] = (
-        sunrise_local.hour * 60 + sunrise_local.minute
-    ).astype("int16").to_numpy()
+        (sunrise_local.hour * 60 + sunrise_local.minute).astype("int16").to_numpy()
+    )
     frame["sunset_minute"] = (
-        sunset_local.hour * 60 + sunset_local.minute
-    ).astype("int16").to_numpy()
+        (sunset_local.hour * 60 + sunset_local.minute).astype("int16").to_numpy()
+    )
     frame["daylight_minutes"] = (sunset - sunrise).total_seconds().to_numpy() / 60.0
     frame["daylight_minutes"] = frame["daylight_minutes"].astype("float32")
     stamps = pd.DatetimeIndex(frame.window_start_utc).tz_convert("UTC").tz_localize(None)

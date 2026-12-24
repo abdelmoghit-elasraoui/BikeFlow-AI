@@ -1,5 +1,26 @@
-async function getJson(path) {
-  const response = await fetch(path, { headers: { Accept: 'application/json' } })
+const AUTH_KEY = 'bikeflow_auth'
+
+export function getStoredAuth() {
+  try {
+    const raw = window.localStorage.getItem(AUTH_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    return parsed && parsed.token ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export function setStoredAuth(auth) {
+  if (!auth) window.localStorage.removeItem(AUTH_KEY)
+  else window.localStorage.setItem(AUTH_KEY, JSON.stringify(auth))
+}
+
+async function getJson(path, options = {}) {
+  const auth = getStoredAuth()
+  const headers = { Accept: 'application/json', ...(options.headers || {}) }
+  if (auth?.token) headers.Authorization = `Bearer ${auth.token}`
+  const response = await fetch(path, { ...options, headers })
   if (!response.ok) {
     let detail
     try {
@@ -7,12 +28,25 @@ async function getJson(path) {
     } catch {
       // non-JSON error
     }
-    throw new Error(detail || `Request failed: HTTP ${response.status}`)
+    const error = new Error(
+      Array.isArray(detail)
+        ? detail.map((item) => item.msg || JSON.stringify(item)).join('; ')
+        : detail || `Request failed: HTTP ${response.status}`,
+    )
+    error.status = response.status
+    throw error
   }
   return response.json()
 }
 
 export const api = {
+  login: (username, password) =>
+    getJson('/auth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    }),
+  me: () => getJson('/auth/me'),
   health: () => getJson('/health'),
   freshness: () => getJson('/freshness'),
   map: (horizon) => getJson(`/map?horizon=${horizon}`),

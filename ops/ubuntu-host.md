@@ -43,7 +43,7 @@ journalctl -u bikeflow-api -n 20 --no-pager
 ```
 
 - `bikeflow-collector.service` runs `collect --count 0 --interval 60`.
-- `bikeflow-api.service` runs `serve --version v2 --host 127.0.0.1 --port 8000`.
+- `bikeflow-api.service` runs `serve --version v5 --host 127.0.0.1 --port 8000`.
 
 Both `Restart=always` with a 10s delay.
 
@@ -176,7 +176,7 @@ journalctl -u bikeflow-api -n 5 --no-pager
 ```
 
 Retention: predictions older than 30 days are deleted by the daily timer and at
-API startup. Raw snapshots, polls and errors are kept.
+API startup. Raw snapshots, polls, errors and evaluation records are kept.
 
 ## Dashboard
 
@@ -201,3 +201,57 @@ the same origin.
   metadata are kept.
 - Bulk endpoints (`/map`, `/queue`) log predictions once per target window and
   horizon; later calls in the same window do not add rows.
+
+
+## Sprint 3 API security (JWT, roles, rate limits)
+
+The API supports JWT login with `operator` and `admin` roles and fails closed
+when authentication is required (the default) but the secret or users file is
+missing, too short, or readable by other users. Generate a signing secret and
+hash the passwords interactively on the host:
+
+```bash
+cd /srv/bikeflow
+.venv/bin/bikeflow generate-secret
+.venv/bin/bikeflow hash-password          # paste hash into password_hash below
+.venv/bin/bikeflow hash-password
+```
+
+Create `/etc/bikeflow-users.json` (mode 600) with only password hashes:
+
+```json
+[
+  {"username": "operator", "role": "operator", "password_hash": "pbkdf2_sha256$..."},
+  {"username": "admin", "role": "admin", "password_hash": "pbkdf2_sha256$..."}
+]
+```
+
+Append to `/etc/bikeflow.env` (mode 600):
+
+```bash
+BIKEFLOW_AUTH_REQUIRED=1
+BIKEFLOW_JWT_SECRET=<output of generate-secret>
+BIKEFLOW_USERS_FILE=/etc/bikeflow-users.json
+BIKEFLOW_JWT_TTL_SECONDS=3600
+BIKEFLOW_RATE_LIMIT_PER_MINUTE=120
+BIKEFLOW_AUTH_RATE_LIMIT_PER_MINUTE=10
+```
+
+```bash
+chmod 600 /etc/bikeflow-users.json /etc/bikeflow.env
+systemctl restart bikeflow-api
+curl -s localhost:8000/health | python3 -m json.tool   # auth_enabled: true
+TOKEN=$(curl -s -X POST localhost:8000/auth/token -H 'Content-Type: application/json'   -d '{"username":"operator","password":"<operator password>"}' | python3 -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
+curl -s -H "Authorization: Bearer $TOKEN" 'localhost:8000/queue?horizon=30&limit=5' | python3 -m json.tool
+```
+
+Protected routes: `operator` or `admin` can access `/stations`, `/forecasts/*`,
+`/queue`, `/map`, `/replay/*`, `/stations/*/history`, `/auth/me`; `admin` also
+accesses `/predictions` and `/admin/summary`. `/health`, `/freshness`,
+`/auth/token`, `/docs` and the static dashboard login page are public. The
+dashboard shows a login screen and stores the short-lived bearer token in the
+browser; sign out clears it.
+
+Rate limits are in-memory per API process (the systemd unit runs one uvicorn
+worker); `/auth/token` has its own stricter bucket. `BIKEFLOW_AUTH_REQUIRED=0`
+is intended only for local tests/development and must not be used on the VPS.

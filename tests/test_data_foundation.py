@@ -62,6 +62,10 @@ def test_raw_payloads_and_repeated_source_survive_collection(tmp_path, monkeypat
     now = int(datetime.now(timezone.utc).timestamp())
     row = {
         "station_id": "s",
+        "name": "Station S",
+        "lat": 40.7,
+        "lon": -74.0,
+        "capacity": 5,
         "num_bikes_available": 2,
         "num_docks_available": 3,
         "is_installed": 1,

@@ -68,9 +68,7 @@ def rolling_origin_folds(
     else:
         max_start = max(0, span_days - (folds - 1) * test_days)
         if max_start <= 0:
-            offsets = [
-                int(round(i * span_days / max(folds - 1, 1))) for i in range(folds)
-            ]
+            offsets = [int(round(i * span_days / max(folds - 1, 1))) for i in range(folds)]
         else:
             offsets = [int(round(i * max_start / (folds - 1))) for i in range(folds)]
     result = []
@@ -101,28 +99,28 @@ def _compute_metrics(
         f"{prefix}bias_baseline": float(np.mean(base_pred - truth)),
     }
     result[f"{prefix}improvement_pct"] = (
-        (result[f"{prefix}mae_baseline"] - result[f"{prefix}mae"]) / result[f"{prefix}mae_baseline"] * 100
+        (result[f"{prefix}mae_baseline"] - result[f"{prefix}mae"])
+        / result[f"{prefix}mae_baseline"]
+        * 100
         if result[f"{prefix}mae_baseline"]
         else 0.0
     )
     if busy_mask.any():
         result[f"{prefix}busy50_mae"] = float(mae(model_pred[busy_mask], truth[busy_mask]))
-        result[f"{prefix}busy50_mae_baseline"] = float(
-            mae(base_pred[busy_mask], truth[busy_mask])
-        )
+        result[f"{prefix}busy50_mae_baseline"] = float(mae(base_pred[busy_mask], truth[busy_mask]))
     if quiet_ids is not None:
         quiet_mask = pd.Series(station_ids).isin(quiet_ids).to_numpy()
         if quiet_mask.any():
-            result[f"{prefix}quiet25_mae"] = float(
-                mae(model_pred[quiet_mask], truth[quiet_mask])
-            )
+            result[f"{prefix}quiet25_mae"] = float(mae(model_pred[quiet_mask], truth[quiet_mask]))
             result[f"{prefix}quiet25_mae_baseline"] = float(
                 mae(base_pred[quiet_mask], truth[quiet_mask])
             )
     return result
 
 
-def _train_poisson_fold(frame, horizon, flow, val_start, test_start, test_end, params, features, base_mean):
+def _train_poisson_fold(
+    frame, horizon, flow, val_start, test_start, test_end, params, features, base_mean
+):
     """Lightweight Poisson fold trainer; mirrors model.train_poisson_model."""
     import lightgbm as lgb
 
@@ -157,9 +155,7 @@ def _train_poisson_fold(frame, horizon, flow, val_start, test_start, test_end, p
         valid_sets=[val_set],
         callbacks=[lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)],
     )
-    pred = poisson_predict(
-        booster, frame.loc[test_mask], features, base_mean[test_mask]
-    )
+    pred = poisson_predict(booster, frame.loc[test_mask], features, base_mean[test_mask])
     return pred, test_mask
 
 
@@ -291,9 +287,7 @@ def rolling_evaluate(
                 bridged = {
                     str(live): int(mapping[trip])
                     for live, trip in zip(matched.gbfs_station_id, matched.trip_station_id)
-                    if isinstance(live, str)
-                    and isinstance(trip, str)
-                    and trip in mapping
+                    if isinstance(live, str) and isinstance(trip, str) and trip in mapping
                 }
             station_mapping = {k: int(v) for k, v in mapping.items()}
             station_mapping.update(bridged)
@@ -310,9 +304,7 @@ def rolling_evaluate(
                 context=fold_context,
                 events=events_frame,
             )
-            baselines, _ = baseline_means_for_test(
-                fold_frame, horizon, fold["test_start"]
-            )
+            baselines, _ = baseline_means_for_test(fold_frame, horizon, fold["test_start"])
             offset_cache = {}
             for variant in variants:
                 name = variant["name"]
@@ -359,8 +351,7 @@ def rolling_evaluate(
                     booster = lgb.LGBMRegressor(**params)
                     booster.fit(
                         fold_frame.loc[train_mask2, features],
-                        fold_frame.loc[train_mask2, flow].to_numpy()
-                        - base[train_mask2],
+                        fold_frame.loc[train_mask2, flow].to_numpy() - base[train_mask2],
                         eval_set=[
                             (
                                 fold_frame.loc[val_mask, features],
@@ -476,7 +467,9 @@ def rolling_evaluate(
                             )
                         )
                     metrics["test_rows"] = int(test_mask.sum())
-                    metrics["best_iteration"] = int(booster.best_iteration_ or params["n_estimators"])
+                    metrics["best_iteration"] = int(
+                        booster.best_iteration_ or params["n_estimators"]
+                    )
                     metrics["shrinkage"] = entry
                     metrics["unknown_station_code"] = int(unknown)
                     flow_report = horizon_report["flows"].setdefault(
@@ -517,9 +510,7 @@ def rolling_evaluate(
                         "poisson_bias",
                     ):
                         values = [
-                            row.get(metric_name)
-                            for row in rows
-                            if row.get(metric_name) is not None
+                            row.get(metric_name) for row in rows if row.get(metric_name) is not None
                         ]
                         if values:
                             summary[metric_name] = {
@@ -739,8 +730,7 @@ def cold_start_evaluate(
                 eval_set=[
                     (
                         fold_frame.loc[val_mask, features],
-                        fold_frame.loc[val_mask, flow].to_numpy(np.float64)
-                        - base_all[val_mask],
+                        fold_frame.loc[val_mask, flow].to_numpy(np.float64) - base_all[val_mask],
                     )
                 ],
                 eval_metric="l1",
@@ -775,8 +765,10 @@ def cold_start_evaluate(
         rows = list(variant["folds"].values())
         if rows:
             variant["summary"] = {
-                "mae": {"mean": float(np.mean([r["mae"] for r in rows])),
-                        "std": float(np.std([r["mae"] for r in rows]))},
+                "mae": {
+                    "mean": float(np.mean([r["mae"] for r in rows])),
+                    "std": float(np.std([r["mae"] for r in rows])),
+                },
                 "mae_constant": float(np.mean([r["mae_constant"] for r in rows])),
                 "folds": len(rows),
             }

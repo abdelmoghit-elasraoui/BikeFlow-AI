@@ -10,6 +10,7 @@ and sharing one connection across FastAPI's worker threads caused read hangs.
 
 import gzip
 import json
+import logging
 import os
 import threading
 import time
@@ -18,10 +19,13 @@ from pathlib import Path
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Path as ApiPath
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
+from .auth import AuthManager, RateLimiter
 from .features import build as build_feature_groups
 from .gbfs import utc_now
 from .live import CORRECTION_FEATURES, serving_features
@@ -32,6 +36,14 @@ from .weather import load_live
 
 _state_lock = threading.Lock()
 SNAPSHOT_CACHE_SECONDS = 30
+LOGGER = logging.getLogger("bikeflow.api")
+STATION_ID_PATTERN = r"^[A-Za-z0-9_.:-]+$"
+POLL_ID_PATTERN = r"^[A-Za-z0-9_.:-]+$"
+
+
+class TokenRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.@-]+$")
+    password: str = Field(min_length=1, max_length=256)
 
 
 def _eligible(row):
@@ -105,7 +117,12 @@ def _read_poll(data_dir, poll):
             bundle = json.load(stream)
     except (FileNotFoundError, OSError, EOFError, ValueError):
         return None, None
-    rows = bundle["station_status"]["payload"]["data"]["stations"]
+    try:
+        rows = bundle["station_status"]["payload"]["data"]["stations"]
+    except (KeyError, TypeError):
+        return None, None
+    if not isinstance(rows, list):
+        return None, None
     information = {
         row["station_id"]: row
         for row in bundle.get("station_information", {})
@@ -145,7 +162,7 @@ def latest_snapshot(store, data_dir, cache=None):
 
 
 def load_models(models_dir):
-    """Load the four boosters; a missing file is a fallback, not a crash.
+    """Load the four boosters; a missing or corrupt file is a fallback, not a crash.
 
     The per-key offset table alone is the historical baseline, so serving can
     fall back to it and label the response as a fallback model.
@@ -154,17 +171,47 @@ def load_models(models_dir):
     for horizon in (30, 60):
         for flow in ("departures", "arrivals"):
             path = Path(models_dir) / f"{horizon}min_{flow}.txt"
-            models[(horizon, flow)] = lgb.Booster(model_file=str(path)) if path.exists() else None
+            if not path.exists():
+                models[(horizon, flow)] = None
+                continue
+            try:
+                models[(horizon, flow)] = lgb.Booster(model_file=str(path))
+            except Exception as error:  # corrupt/incompatible artifact -> baseline fallback
+                LOGGER.warning("Could not load %s: %s", path, error)
+                models[(horizon, flow)] = None
     return models
 
 
-def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
+def create_app(
+    models_dir,
+    data_dir,
+    store_url=None,
+    dashboard_dir=None,
+    auth=None,
+    rate_limit_per_minute=None,
+    auth_rate_limit_per_minute=None,
+):
     models_dir = Path(models_dir)
     data_dir = Path(data_dir)
     store = Store.from_data_dir(data_dir, store_url)
     # Retention runs at startup; the daily timer is the production schedule.
     store.prune_predictions()
+    auth_manager = auth if auth is not None else AuthManager.from_env()
     app = FastAPI(title="BikeFlow AI", version="0.1.0")
+    api_limit = int(
+        rate_limit_per_minute
+        if rate_limit_per_minute is not None
+        else os.getenv("BIKEFLOW_RATE_LIMIT_PER_MINUTE", "120")
+    )
+    login_limit = int(
+        auth_rate_limit_per_minute
+        if auth_rate_limit_per_minute is not None
+        else os.getenv("BIKEFLOW_AUTH_RATE_LIMIT_PER_MINUTE", "10")
+    )
+    limiter = RateLimiter(api_limit)
+    login_limiter = RateLimiter(login_limit)
+    operator_dependency = auth_manager.require_operator
+    admin_dependency = auth_manager.require_admin
     models = load_models(models_dir)
     metadata = json.loads((models_dir / "metadata.json").read_text())
     station_codes = metadata.get("station_codes", {})
@@ -238,8 +285,11 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                 model_path = models_dir / entry["model_file"]
                 table = load_table(models_dir / entry["base_file"])
                 if model_path.exists() and table is not None:
-                    decision_models[(horizon, flow)] = lgb.Booster(model_file=str(model_path))
-                    decision_tables[(horizon, flow)] = table
+                    try:
+                        decision_models[(horizon, flow)] = lgb.Booster(model_file=str(model_path))
+                        decision_tables[(horizon, flow)] = table
+                    except Exception as error:
+                        LOGGER.warning("Could not load decision model %s: %s", model_path, error)
     # The live-state correction is additive on top of the calendar forecast and
     # is only loaded when it beat that forecast on its own held-out overlap.
     live_models = {}
@@ -253,10 +303,20 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                     continue
                 path = models_dir / entry["model_file"]
                 if path.exists():
-                    live_models[(horizon, flow)] = {
-                        "booster": lgb.Booster(model_file=str(path)),
-                        "features": entry.get("features", CORRECTION_FEATURES),
-                    }
+                    try:
+                        live_models[(horizon, flow)] = {
+                            "booster": lgb.Booster(model_file=str(path)),
+                            "features": entry.get("features", CORRECTION_FEATURES),
+                        }
+                    except Exception as error:
+                        LOGGER.warning("Could not load live correction %s: %s", path, error)
+    app.state.models = models
+    app.state.decision_models = decision_models
+    app.state.decision_tables = decision_tables
+    app.state.base_tables = base_tables
+    app.state.live_models = live_models
+    app.state.auth = auth_manager
+    app.state.rate_limit_per_minute = api_limit
     cache = {}
     raw_cache = {}
     history_cache = {}
@@ -312,39 +372,58 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             booster = models[(horizon, flow)]
             table = base_tables.get((horizon, flow))
             decision = decision_models.get((horizon, flow))
-            if decision is not None:
-                raw = poisson_predict(
-                    decision, frame, model_features, decision_tables[(horizon, flow)][key]
-                )
-            elif booster is None:
-                if table is None:
-                    raise HTTPException(503, f"No {flow} model or baseline table available")
-                raw = table[key].astype(np.float64)
-                used_fallback = True
-            else:
-                # Shrinkage is fitted on validation; 1.0 reproduces the raw model.
-                cal_entry = calibration.get(f"{horizon}min", {}).get(flow, 1.0)
-                weight = calibration_weight(
-                    cal_entry,
-                    hours=frame.hour.to_numpy(np.int64) if frame is not None else None,
-                    base=table[key] if table is not None else None,
-                )
-                correction = booster.predict(frame[model_features])
-                if table is not None:
-                    # The booster predicts the correction around the per-key
-                    # offset, so the level has to be added back here.
-                    raw = table[key] + weight * correction
+            try:
+                if decision is not None:
+                    raw = poisson_predict(
+                        decision, frame, model_features, decision_tables[(horizon, flow)][key]
+                    )
+                elif booster is None:
+                    if table is None:
+                        raise HTTPException(503, f"No {flow} model or baseline table available")
+                    raw = table[key].astype(np.float64)
+                    used_fallback = True
                 else:
-                    raw = weight * correction
-            correction_model = live_models.get((horizon, flow))
-            if correction_model is not None:
-                # The correction sees the calendar forecast and the state of
-                # the station as the snapshot reports it right now.
-                serving_features(frame, stations)
-                frame["calendar"] = raw
-                raw = raw + correction_model["booster"].predict(
-                    frame[correction_model["features"]]
-                )
+                    # Shrinkage is fitted on validation; 1.0 reproduces the raw model.
+                    cal_entry = calibration.get(f"{horizon}min", {}).get(flow, 1.0)
+                    weight = calibration_weight(
+                        cal_entry,
+                        hours=frame.hour.to_numpy(np.int64) if frame is not None else None,
+                        base=table[key] if table is not None else None,
+                    )
+                    correction = booster.predict(frame[model_features])
+                    if table is not None:
+                        # The booster predicts the correction around the per-key
+                        # offset, so the level has to be added back here.
+                        raw = table[key] + weight * correction
+                    else:
+                        raw = weight * correction
+                correction_model = live_models.get((horizon, flow))
+                if correction_model is not None:
+                    # The correction sees the calendar forecast and the state of
+                    # the station as the snapshot reports it right now.
+                    serving_features(frame, stations)
+                    frame["calendar"] = raw
+                    raw = raw + correction_model["booster"].predict(
+                        frame[correction_model["features"]]
+                    )
+                raw = np.asarray(raw, dtype=np.float64)
+                if raw.shape != (len(station_ids),) or not np.all(np.isfinite(raw)):
+                    raise ValueError("non-finite or mis-shaped forecast")
+            except HTTPException:
+                raise
+            except Exception as error:
+                # Inference failure must not turn the dashboard into a 500.
+                # The historical offset table is the documented baseline fallback.
+                if table is None:
+                    raise HTTPException(
+                        503, f"Forecast inference failed for {flow} and no baseline table exists"
+                    ) from error
+                baseline = np.asarray(table[key], dtype=np.float64)
+                if not np.all(np.isfinite(baseline)):
+                    raise HTTPException(503, f"Baseline table invalid for {flow}") from error
+                LOGGER.warning("Forecast fallback (%s %s): %s", horizon, flow, error)
+                raw = baseline
+                used_fallback = True
             predictions[flow] = raw
         issued = utc_now()
         rows = []
@@ -378,6 +457,9 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
                     arr,
                     risk,
                     recommendation,
+                    expected_bikes,
+                    expected_docks,
+                    assessment["state"],
                 )
             )
             results.append(
@@ -427,6 +509,56 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             raise HTTPException(404, "Unknown station id. Get valid ids from /stations.")
         return score_batch([station_id], horizon, snapshot, stations)[0]
 
+    @app.post("/auth/token")
+    def login(request: TokenRequest):
+        if not auth_manager.enabled:
+            raise HTTPException(503, "Authentication is disabled in this environment")
+        user = auth_manager.authenticate(request.username, request.password)
+        if user is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid username or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        token = auth_manager.issue_token(user)
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "expires_in": auth_manager.ttl_seconds,
+            "role": user.role,
+            "username": user.username,
+        }
+
+    @app.get("/auth/me")
+    def me(user: dict = Depends(operator_dependency)):
+        return {"username": user["sub"], "role": user["role"]}
+
+    @app.get("/admin/summary", dependencies=[Depends(admin_dependency)])
+    def admin_summary():
+        snapshot, rows = latest_snapshot(store, data_dir, cache)
+        return {
+            "model_version": metadata.get("version"),
+            "feature_groups": list(feature_groups),
+            "storage": store.backend,
+            "counts": {
+                "polls": store.count_polls(),
+                "errors": store.count_errors(),
+                "predictions": store.count_predictions(),
+            },
+            "latest_poll": snapshot["poll_id"] if snapshot else None,
+            "stations_in_latest": len(rows) if rows else 0,
+            "models_loaded": {
+                f"{h}min_{flow}": models.get((h, flow)) is not None
+                for h in (30, 60)
+                for flow in ("departures", "arrivals")
+            },
+            "decision_models_loaded": sorted(f"{h}min_{flow}" for (h, flow) in decision_models),
+            "live_correction_enabled": sorted(f"{h}min_{flow}" for (h, flow) in live_models),
+            "auth_enabled": bool(auth_manager.enabled),
+            "rate_limit_per_minute": api_limit,
+            "auth_rate_limit_per_minute": login_limit,
+        }
+
     @app.get("/health")
     def health():
         snapshot, _ = latest_snapshot(store, data_dir, cache)
@@ -437,6 +569,7 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             "has_snapshot": snapshot is not None,
             "model_fallback": any(model is None for model in models.values()),
             "storage": store.backend,
+            "auth_enabled": bool(auth_manager.enabled),
         }
 
     @app.get("/freshness")
@@ -447,7 +580,7 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(snapshot["retrieved_at"])).total_seconds()
         return {**snapshot, "age_seconds": age, "stations": len(stations), "stale": age > 600}
 
-    @app.get("/stations")
+    @app.get("/stations", dependencies=[Depends(operator_dependency)])
     def stations(eligible_only: bool = True):
         snapshot, rows = latest_snapshot(store, data_dir, cache)
         if snapshot is None:
@@ -474,8 +607,11 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             )
         return {"snapshot": snapshot, "count": len(result), "stations": result}
 
-    @app.get("/forecasts/{station_id}")
-    def forecast(station_id: str, horizon: int = Query(30, ge=30, le=60)):
+    @app.get("/forecasts/{station_id}", dependencies=[Depends(operator_dependency)])
+    def forecast(
+        station_id: str = ApiPath(..., min_length=1, max_length=128, pattern=STATION_ID_PATTERN),
+        horizon: int = Query(30, ge=30, le=60),
+    ):
         horizon = 30 if horizon < 45 else 60
         return issue_forecast(station_id, horizon)
 
@@ -498,7 +634,7 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             "last_reported": row.get("last_reported"),
         }
 
-    @app.get("/queue")
+    @app.get("/queue", dependencies=[Depends(operator_dependency)])
     def queue(horizon: int = Query(30, ge=30, le=60), limit: int = Query(20, ge=1, le=100)):
         horizon = 30 if horizon < 45 else 60
         snapshot, rows = latest_snapshot(store, data_dir, cache)
@@ -519,7 +655,7 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             "queue": scored[:limit],
         }
 
-    @app.get("/map")
+    @app.get("/map", dependencies=[Depends(operator_dependency)])
     def map_view(horizon: int = Query(30, ge=30, le=60)):
         """Every eligible station with its forecast, state and queue fields."""
         horizon = 30 if horizon < 45 else 60
@@ -540,11 +676,11 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             "stations": scored,
         }
 
-    @app.get("/stations/{station_id}/history")
+    @app.get("/stations/{station_id}/history", dependencies=[Depends(operator_dependency)])
     def station_history(
-        station_id: str,
+        station_id: str = ApiPath(..., min_length=1, max_length=128, pattern=STATION_ID_PATTERN),
         minutes: int = Query(60, ge=1, le=360),
-        poll_id: str | None = None,
+        poll_id: str | None = Query(None, min_length=1, max_length=100, pattern=POLL_ID_PATTERN),
     ):
         """Recent archived availability for one station, from the raw polls."""
         end_poll = store.poll_by_id(poll_id) if poll_id else store.latest_poll()
@@ -578,8 +714,10 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         history_cache[cache_key] = (time.time(), payload)
         return payload
 
-    @app.get("/stations/{station_id}")
-    def station_detail(station_id: str):
+    @app.get("/stations/{station_id}", dependencies=[Depends(operator_dependency)])
+    def station_detail(
+        station_id: str = ApiPath(..., min_length=1, max_length=128, pattern=STATION_ID_PATTERN),
+    ):
         snapshot, rows = latest_snapshot(store, data_dir, cache)
         if snapshot is None:
             raise HTTPException(503, "No snapshots")
@@ -597,13 +735,16 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             "forecasts": forecasts,
         }
 
-    @app.get("/replay")
+    @app.get("/replay", dependencies=[Depends(operator_dependency)])
     def replay_moments(limit: int = Query(50, ge=1, le=200)):
         """Archived moments that have a recorded prediction log."""
         return {"moments": store.replay_moments(limit)}
 
-    @app.get("/replay/{poll_id}")
-    def replay(poll_id: str, horizon: int = Query(30, ge=30, le=60)):
+    @app.get("/replay/{poll_id}", dependencies=[Depends(operator_dependency)])
+    def replay(
+        poll_id: str = ApiPath(..., min_length=1, max_length=100, pattern=POLL_ID_PATTERN),
+        horizon: int = Query(30, ge=30, le=60),
+    ):
         """Recorded snapshot + recorded predictions, in the live /map shape.
 
         The stored flows are re-scored with the current stochastic model and
@@ -704,7 +845,7 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
             "stations": stations_out,
         }
 
-    @app.get("/predictions")
+    @app.get("/predictions", dependencies=[Depends(admin_dependency)])
     def predictions(limit: int = Query(20, ge=1, le=200)):
         rows = store.recent_predictions(limit)
         for row in rows:
@@ -733,6 +874,46 @@ def create_app(models_dir, data_dir, store_url=None, dashboard_dir=None):
         if request.url.path in ("/", "/dashboard", "/dashboard/", "/dashboard/index.html"):
             response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
             response.headers["Pragma"] = "no-cache"
+        return response
+
+    @app.middleware("http")
+    async def api_security_and_rate_limit(request, call_next):
+        path = request.url.path
+        is_asset = path.startswith("/dashboard") or path in (
+            "/",
+            "/docs",
+            "/redoc",
+            "/openapi.json",
+            "/favicon.ico",
+        )
+        if not is_asset:
+            client = request.client.host if request.client else "unknown"
+            bucket = login_limiter if path == "/auth/token" else limiter
+            allowed, remaining, retry_after = bucket.allow(client)
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Rate limit exceeded. Retry later."},
+                    headers={
+                        "Retry-After": str(retry_after),
+                        "X-RateLimit-Limit": str(bucket.limit),
+                        "X-RateLimit-Remaining": "0",
+                    },
+                )
+            request.state.rate_limit_headers = {
+                "X-RateLimit-Limit": str(bucket.limit),
+                "X-RateLimit-Remaining": str(remaining),
+            }
+        response = await call_next(request)
+        headers = getattr(request.state, "rate_limit_headers", None)
+        if headers:
+            response.headers.update(headers)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
+        )
         return response
 
     return app

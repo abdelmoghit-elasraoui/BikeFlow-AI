@@ -351,6 +351,58 @@ directories without `decision_model` keep serving L1 unchanged. New feature
 groups are optional (`daylight` 4, `school` 2, `area` 10, `events` 3) and old
 `v5` metadata still rebuilds the same 27-column matrix.
 
+### Sprint 3 security and robustness
+
+```sh
+# Generate a signing secret and password hashes (never store plaintext passwords):
+uv run bikeflow generate-secret
+uv run bikeflow hash-password
+
+# Configure the API host environment (mode 600, never commit):
+# BIKEFLOW_AUTH_REQUIRED=1
+# BIKEFLOW_JWT_SECRET=<48+ chars>
+# BIKEFLOW_USERS_FILE=/etc/bikeflow-users.json
+# BIKEFLOW_RATE_LIMIT_PER_MINUTE=120
+# BIKEFLOW_AUTH_RATE_LIMIT_PER_MINUTE=10
+
+# Login and call a protected route:
+TOKEN=$(curl -s -X POST localhost:8000/auth/token -H 'Content-Type: application/json'   -d '{"username":"operator","password":"<password>"}' | python3 -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
+curl -s -H "Authorization: Bearer $TOKEN" 'localhost:8000/queue?horizon=30&limit=5'
+```
+
+- Roles: `operator`/`admin` protect `/stations*`, `/forecasts/*`, `/queue`,
+  `/map`, `/replay*`, `/auth/me`; `admin` additionally protects `/predictions`
+  and `/admin/summary`. `/health`, `/freshness`, `/auth/token`, `/docs` and the
+  dashboard login page are public. The React dashboard has a sign-in screen and
+  sends the bearer token on every API call.
+- Password hashing is PBKDF2-HMAC-SHA256 (>= 100,000 iterations); users files
+  must be mode 600 and plaintext password fields are rejected. Tokens are HS256
+  JWTs (stdlib implementation, no extra dependency); the API fails closed if
+  auth is required and the secret/users configuration is missing or insecure.
+- Input validation: typed/pattern/length/bounds checks on every path/query/body
+  parameter; malformed requests return 422; missing snapshots return 503 with
+  explicit unavailable state.
+- Rate limits: per-client sliding window (default 120/min; `/auth/token` 10/min
+  separate bucket) with `Retry-After` and `X-RateLimit-*` headers.
+- Inference failure fallback: if any booster/decision/live correction raises or
+  returns non-finite values, the API serves the historical per-key baseline
+  table, sets `model_fallback: true`, and keeps `/health` honest; missing or
+  corrupt snapshots return 503 rather than fabricated observations.
+- Local development/tests only: `BIKEFLOW_AUTH_REQUIRED=0` disables auth; the
+  default is enabled and production must configure the secret and users file.
+- Feed/weather validation: station information coordinates/capacity/schema,
+  status counts/flags/timestamps, stale-feed/station flags, weather payload
+  shape/timestamps/ranges; retries on transient HTTP failures.
+- Robustness tests cover missing/corrupt snapshots, inference failures, closed
+  and new/removed stations, capacity changes, duplicate ingestion, stale feeds,
+  DST/window boundaries, leakage checks and quantity bounds.
+
+Store an evaluation summary in the configured backend for audit:
+`uv run bikeflow record-evaluation --name warning_eval_30min --file reports/sprint3/warning_eval_30min.json`.
+
+Sprint 3 completion report and the Sprint 1–3 plan compliance matrix:
+`reports/sprint3/REPORT.md`; commands: `reports/sprint3/VERIFICATION.txt`.
+
 ## Data sources and interpretation
 
 - [Citi Bike trip data and data-use policy](https://citibikenyc.com/system-data)

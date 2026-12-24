@@ -119,6 +119,23 @@ def test_repeated_predictions_for_one_snapshot_update_instead_of_duplicating(sto
     assert store.window_logged("2026-12-16T09:00:00+00:00", 30, "v5") is False
 
 
+def test_evaluation_records_round_trip_and_survive_prediction_pruning(store):
+    store.save_evaluation(
+        "warning_eval_30min",
+        "2026-12-24T10:00:00+00:00",
+        {"rows": 10, "any_precision": 0.25},
+    )
+    assert store.count_evaluations() == 1
+    rows = store.evaluations(limit=5)
+    assert rows[0]["name"] == "warning_eval_30min"
+    assert rows[0]["payload"]["rows"] == 10
+    # Prediction retention never deletes evaluation history.
+    store.prune_predictions(0)
+    assert store.count_evaluations() == 1
+    with pytest.raises(ValueError):
+        store.save_evaluation("  ", "2026-12-24T10:00:00+00:00", {})
+
+
 def test_pruning_drops_old_predictions_only(store):
     store.insert_poll(poll("old", "2026-10-01T00:00:00+00:00"))
     store.insert_poll(poll("new", "2026-12-16T00:00:00+00:00"))

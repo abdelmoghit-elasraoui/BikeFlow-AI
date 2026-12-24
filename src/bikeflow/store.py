@@ -39,6 +39,9 @@ PREDICTION_COLUMNS = (
     "arrivals",
     "warning_score",
     "recommendation",
+    "expected_bikes",
+    "expected_docks",
+    "state",
 )
 POLL_COLUMNS = (
     "id",
@@ -79,7 +82,10 @@ CREATE TABLE IF NOT EXISTS predictions (
     departures {real} NOT NULL,
     arrivals {real} NOT NULL,
     warning_score {real},
-    recommendation TEXT
+    recommendation TEXT,
+    expected_bikes {real},
+    expected_docks {real},
+    state TEXT
 )"""
 SQLITE_SCHEMA = (
     POLLS_SCHEMA,
@@ -89,6 +95,10 @@ SQLITE_SCHEMA = (
     "CREATE INDEX IF NOT EXISTS predictions_snapshot ON predictions(snapshot_poll_id)",
     "CREATE INDEX IF NOT EXISTS predictions_window "
     "ON predictions(target_window_utc, horizon_min, model_version)",
+    "CREATE TABLE IF NOT EXISTS evaluations ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
+    "generated_at TEXT NOT NULL, payload TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS evaluations_name ON evaluations(name, generated_at)",
 )
 POSTGRES_SCHEMA = (
     POLLS_SCHEMA,
@@ -100,6 +110,10 @@ POSTGRES_SCHEMA = (
     "CREATE INDEX IF NOT EXISTS predictions_snapshot ON predictions(snapshot_poll_id)",
     "CREATE INDEX IF NOT EXISTS predictions_window "
     "ON predictions(target_window_utc, horizon_min, model_version)",
+    "CREATE TABLE IF NOT EXISTS evaluations ("
+    "id SERIAL PRIMARY KEY, name TEXT NOT NULL, "
+    "generated_at TEXT NOT NULL, payload TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS evaluations_name ON evaluations(name, generated_at)",
 )
 PREDICTION_UNIQUE = (
     "CREATE UNIQUE INDEX IF NOT EXISTS predictions_unique ON predictions "
@@ -107,15 +121,19 @@ PREDICTION_UNIQUE = (
 )
 UPSERT_PREDICTION = """
 INSERT INTO predictions (issued_at, target_window_utc, horizon_min, station_id, model_version,
-    snapshot_poll_id, departures, arrivals, warning_score, recommendation)
-VALUES (?,?,?,?,?,?,?,?,?,?)
+    snapshot_poll_id, departures, arrivals, warning_score, recommendation,
+    expected_bikes, expected_docks, state)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(snapshot_poll_id, target_window_utc, horizon_min, station_id, model_version)
 DO UPDATE SET
     issued_at=excluded.issued_at,
     departures=excluded.departures,
     arrivals=excluded.arrivals,
     warning_score=excluded.warning_score,
-    recommendation=excluded.recommendation
+    recommendation=excluded.recommendation,
+    expected_bikes=excluded.expected_bikes,
+    expected_docks=excluded.expected_docks,
+    state=excluded.state
 """
 
 
@@ -234,6 +252,17 @@ class Store:
                 if "eligible_count" not in columns:
                     conn.execute("ALTER TABLE polls ADD COLUMN eligible_count INTEGER")
                     conn.commit()
+                prediction_columns = {
+                    row[1] for row in conn.execute("PRAGMA table_info(predictions)")
+                }
+                for name, kind in (
+                    ("expected_bikes", "REAL"),
+                    ("expected_docks", "REAL"),
+                    ("state", "TEXT"),
+                ):
+                    if name not in prediction_columns:
+                        conn.execute(f"ALTER TABLE predictions ADD COLUMN {name} {kind}")
+                conn.commit()
                 index = conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='index' AND name='predictions_unique'"
                 ).fetchone()
@@ -266,6 +295,20 @@ class Store:
                         "ALTER TABLE predictions "
                         + ", ".join(f"ALTER COLUMN {name} TYPE DOUBLE PRECISION" for name in narrow)
                     )
+                existing = {
+                    row["column_name"]
+                    for row in conn.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = 'predictions'"
+                    ).fetchall()
+                }
+                for name, kind in (
+                    ("expected_bikes", "DOUBLE PRECISION"),
+                    ("expected_docks", "DOUBLE PRECISION"),
+                    ("state", "TEXT"),
+                ):
+                    if name not in existing:
+                        conn.execute(f"ALTER TABLE predictions ADD COLUMN {name} {kind}")
                 conn.execute(
                     """DELETE FROM predictions a USING predictions b
                        WHERE a.id < b.id
@@ -280,8 +323,10 @@ class Store:
 
     # -- polls and errors ----------------------------------------------------
     def insert_poll(self, poll):
+        """Insert one poll row; duplicate poll IDs are idempotent no-ops."""
         return self._execute(
-            f"INSERT INTO polls ({','.join(POLL_COLUMNS)}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            f"INSERT INTO polls ({','.join(POLL_COLUMNS)}) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(id) DO NOTHING",
             tuple(poll.get(column) for column in POLL_COLUMNS),
         )
 
@@ -333,7 +378,12 @@ class Store:
     # -- predictions ---------------------------------------------------------
     def record_predictions(self, rows):
         """Upsert prediction rows; a repeated snapshot+window+station is one row."""
-        return self._executemany(UPSERT_PREDICTION, rows)
+        width = len(PREDICTION_COLUMNS)
+        normalized = [
+            tuple(row) if len(row) == width else tuple(row) + (None,) * (width - len(row))
+            for row in rows
+        ]
+        return self._executemany(UPSERT_PREDICTION, normalized)
 
     def window_logged(self, target_window_utc, horizon, model_version):
         """True when predictions for this target window already exist.
@@ -396,6 +446,36 @@ class Store:
         now = now or datetime.now(timezone.utc)
         cutoff = (now - timedelta(days=days)).isoformat()
         return self._execute("DELETE FROM predictions WHERE issued_at < ?", (cutoff,))
+
+    # -- evaluation records -------------------------------------------------
+    def save_evaluation(self, name, generated_at, payload):
+        """Persist a versioned evaluation summary JSON payload."""
+        import json
+
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Evaluation name must be non-empty")
+        encoded = payload if isinstance(payload, str) else json.dumps(payload, default=str)
+        return self._execute(
+            "INSERT INTO evaluations (name, generated_at, payload) VALUES (?,?,?)",
+            (name.strip(), str(generated_at), encoded),
+        )
+
+    def evaluations(self, limit=20):
+        rows = self._rows(
+            "SELECT id, name, generated_at, payload FROM evaluations ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        )
+        import json
+
+        for row in rows:
+            try:
+                row["payload"] = json.loads(row["payload"])
+            except (TypeError, ValueError):
+                pass
+        return rows
+
+    def count_evaluations(self):
+        return self._rows("SELECT COUNT(*) AS n FROM evaluations")[0]["n"]
 
     def count_polls(self):
         return self._rows("SELECT COUNT(*) AS n FROM polls")[0]["n"]

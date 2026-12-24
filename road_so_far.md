@@ -457,9 +457,9 @@ time: root 3.9 GB used of 19 GB (22%), `/data` 27 GB used of 98 GB (29%).
 
 | Area | Current gap | Planned |
 | --- | --- | --- |
-| Authentication / roles | No auth; API is only protected by localhost + SSH tunnel | Sprint 3: JWT with operator/admin roles, secure password hashing, secret management |
-| Abuse protection | No rate limits, limited input validation | Sprint 3: rate limits, validation on every endpoint |
-| Evaluation | Warning precision/recall/lead time/top-K not measured against later snapshots; single 14-day test window | Sprint 3: warning-quality evaluation, baseline ranking comparison, rolling-origin/bootstrap |
+| Authentication / roles | `operator`/`admin` JWT routes implemented on Sprint 3 branch (PR #30), not yet merged/deployed; production main still tunnel-only | Sprint 4 merge/deploy with host secret/users file |
+| Abuse protection | Per-client rate limits, input validation and baseline fallback implemented on Sprint 3 branch | Sprint 4 shared limiter if multi-worker |
+| Evaluation | Rolling-origin/cold-start, warning precision/recall/top-K, lead time, inventory/tolerance, unevaluable outcomes implemented on Sprint 3 branch | Sprint 4 monitor scheduled retraining |
 | Availability | Single VPS, no replicas; API is one process; no health probes/load balancer | Sprint 4: Docker, CI/CD, deployment target; multi-worker behind proxy if needed |
 | CI/CD | Manual git pull + scp/rsync + systemctl restart; no GitHub Actions workflows in the repo | Sprint 4: GitHub Actions test/build/deploy pipeline |
 | Containers | Docker only used locally for a PostgreSQL test; VPS runs a venv directly | Sprint 4: Docker for API, collector, database and jobs |
@@ -1445,3 +1445,68 @@ new live station IDs to static context is also still needed.)
   full-group API serving and cold-start evaluation.
 - No destructive raw-data action; `202611` and static/event caches are additive;
   `main` and VPS services were not changed.
+
+
+---
+
+## 16. Sprint 3 completion and Sprint 1–3 compliance (24 December 2026, branch `feat/model-improvements`)
+
+Sprint 3 is implemented on branch `feat/model-improvements` (PR #30, not merged
+or deployed; VPS `main` continues serving `v5`). Full evidence:
+`reports/sprint3/REPORT.md` and `reports/sprint3/VERIFICATION.txt`.
+
+### 16.1 Security and robustness added
+
+- `src/bikeflow/auth.py`: HS256 JWT (stdlib), PBKDF2-HMAC-SHA256 password
+  hashing (`bikeflow hash-password`, `bikeflow generate-secret`),
+  `operator`/`admin` roles, protected routes, `/auth/token`, `/auth/me`,
+  `/admin/summary`, fail-closed secret/users-file config (mode 600, min 32-char
+  secret, no plaintext fields), thread-safe per-IP sliding-window rate limits
+  (120/min default; 10/min `/auth/token`) with 429/Retry-After/X-RateLimit
+  headers, security headers, input path/query/body validation.
+- React dashboard login/token/logout/session-expiry flow; detects
+  `auth_enabled: false` for local dev (`BIKEFLOW_AUTH_REQUIRED=0` only for
+  tests/dev).
+- `api.py`: corrupt model load and inference exceptions/non-finite output fall
+  back to historical offset tables with `model_fallback: true`; corrupt/missing
+  snapshots return 503 explicit unavailable state; capacity/closed/new/removed
+  station behavior tested.
+- `gbfs.py`/`collector.py`: station-information validation (IDs, lat/lon,
+  capacity) plus status disabled counts; metadata invalid counted/excluded;
+  stale feed/station flags; raw payloads preserved; poll insert idempotent.
+- `weather.py`: payload schema/timestamp/length/numeric/range validation.
+- `store.py`: prediction log extended with `expected_bikes`, `expected_docks`,
+  `state` + legacy SQLite/PostgreSQL migration (closes Sprint 1 logging
+  requirement); `evaluations` table + `bikeflow record-evaluation` persist
+  evaluation JSON summaries (Sprint 2 evaluation-records requirement).
+- `warning_eval.py`: intermediate-snapshot empty/full labels, existing vs new
+  failure split, unevaluable outcomes (`outcome_observed`), end-of-horizon
+  inventory estimate matching with tolerance
+  (`--snapshot-tolerance-minutes`, default 2) and inventory MAE/bias, and
+  `warning-lead-eval --lead-times 30 60 120` lead-time capture. Flow MAE
+  against released trip records remains separate (rolling/cold-start eval).
+
+### 16.2 Compliance audit (Sprints 1–3)
+
+Every requirement in `PLAN.md` (first/second working session, Sprint 1,
+Sprint 2, Sprint 3) is mapped to code/tests/evidence in
+`reports/sprint3/REPORT.md` §4. Notable fixes made during the audit:
+
+- Added expected state fields to the persisted prediction log.
+- Added weather payload validation, station-information validation and idempotent
+  poll insertion.
+- Added explicit inference-failure baseline fallback and corrupt/missing raw
+  snapshot tests.
+- Added end-of-horizon inventory evaluation with snapshot tolerance and
+  unevaluable/missing outcome handling.
+- Added lead-time warning evaluation and new-vs-existing failure reporting.
+- Added explicit tests for DST/window boundaries, temporal leakage, duplicate
+  ingestion, stale feeds, station additions/removals, capacity changes and
+  quantity bounds.
+- Documented staff rebalancing and censored-demand causal limitation.
+
+Known gaps not hidden: `v6` 1200-tree production training not run (branch
+candidates only), Postgres store tests require `BIKEFLOW_TEST_DATABASE_URL`
+(skipped locally without Docker), warning sampling every 10 minutes, in-memory
+per-process rate limits require shared storage if multiple API workers are used,
+and events cover sports only.

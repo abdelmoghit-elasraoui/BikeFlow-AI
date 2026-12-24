@@ -73,6 +73,13 @@ def validate_status(row):
         value = row.get(field, row.get("num_vehicles_available") if "bikes" in field else None)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             problems.append(f"invalid_{field}")
+    # Disabled-asset counts are optional in some GBFS versions, but when
+    # reported they must be non-negative integers.
+    for field in ("num_bikes_disabled", "num_docks_disabled"):
+        if field in row:
+            value = row[field]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                problems.append(f"invalid_{field}")
     for field in ("is_installed", "is_renting", "is_returning"):
         if row.get(field) not in (0, 1, False, True):
             problems.append(f"invalid_{field}")
@@ -80,4 +87,23 @@ def validate_status(row):
         epoch(row.get("last_reported"))
     except (ValueError, TypeError):
         problems.append("invalid_last_reported")
+    return problems
+
+
+def validate_information(row):
+    """Validate a station_information row's identity, coordinates and capacity."""
+    problems = []
+    station_id = row.get("station_id")
+    if not isinstance(station_id, str) or not station_id.strip():
+        problems.append("invalid_station_id")
+    for field, low, high in (("lat", -90.0, 90.0), ("lon", -180.0, 180.0)):
+        value = row.get(field)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            problems.append(f"invalid_{field}")
+        elif not (low <= float(value) <= high):
+            problems.append(f"invalid_{field}")
+    if "capacity" in row:
+        value = row["capacity"]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            problems.append("invalid_capacity")
     return problems

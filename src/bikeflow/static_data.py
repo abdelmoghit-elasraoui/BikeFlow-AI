@@ -38,9 +38,7 @@ from .features import AREA_FEATURES
 from .progress import log
 
 PLUTO_URL = "https://data.cityofnewyork.us/resource/64uk-42ks.json"
-PLUTO_COLUMNS = (
-    "latitude,longitude,unitsres,unitstotal,officearea,comarea,resarea,landuse"
-)
+PLUTO_COLUMNS = "latitude,longitude,unitsres,unitstotal,officearea,comarea,resarea,landuse"
 PLUTO_PAGE = 50_000
 CENSUS_COUNTIES = ("36061", "36047", "36005", "36081", "36085")
 CENSUS_REPORTER = "https://api.censusreporter.org/1.0/data/show/latest"
@@ -102,10 +100,7 @@ def fetch_pluto(cache_dir):
     offset = 0
     page = 0
     while True:
-        url = (
-            f"{PLUTO_URL}?$select={PLUTO_COLUMNS}"
-            f"&$limit={PLUTO_PAGE}&$offset={offset}&$order=:id"
-        )
+        url = f"{PLUTO_URL}?$select={PLUTO_COLUMNS}&$limit={PLUTO_PAGE}&$offset={offset}&$order=:id"
         payload = _request_json(url, timeout=90, insecure=True)
         if not payload:
             break
@@ -138,7 +133,9 @@ def fetch_acs(cache_dir):
             if estimate is None:
                 continue
             rows.append({"tract": geoid.split("US", 1)[1], "population": float(estimate)})
-        log(f"Static: ACS county {county} ({number}/{len(CENSUS_COUNTIES)}), {len(rows):,} tracts so far")
+        log(
+            f"Static: ACS county {county} ({number}/{len(CENSUS_COUNTIES)}), {len(rows):,} tracts so far"
+        )
     frame = pd.DataFrame(rows).drop_duplicates("tract")
     path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(path, index=False)
@@ -258,19 +255,19 @@ def fetch_osm(cache_dir):
             "points",
         ),
         "parks": (
-            f'[out:json][timeout:60];('
+            f"[out:json][timeout:60];("
             f'way["leisure"="park"]({NYC_BBOX});'
             f'relation["leisure"="park"]({NYC_BBOX}););out center;',
             "points",
         ),
         "universities": (
-            f'[out:json][timeout:60];('
+            f"[out:json][timeout:60];("
             f'nwr["amenity"="university"]({NYC_BBOX});'
             f'nwr["amenity"="college"]({NYC_BBOX}););out center;',
             "points",
         ),
         "water": (
-            f'[out:json][timeout:90];('
+            f"[out:json][timeout:90];("
             f'way["natural"="coastline"]({NYC_BBOX});'
             f'way["natural"="water"]({NYC_BBOX});'
             f'relation["natural"="water"]({NYC_BBOX});'
@@ -365,9 +362,9 @@ def build_area_features(mapping_path, cache_dir, out_path=None):
     features["residents_1000m"] = residents_1000.astype("float32")
     features["jobs_500m"] = jobs_500.astype("float32")
     features["jobs_1000m"] = jobs_1000.astype("float32")
-    features["jobs_residents_ratio_500m"] = (
-        (jobs_500 + 1.0) / (residents_500 + 1.0)
-    ).astype("float32")
+    features["jobs_residents_ratio_500m"] = ((jobs_500 + 1.0) / (residents_500 + 1.0)).astype(
+        "float32"
+    )
 
     log("Static: PLUTO lots read")
     lots = pd.read_csv(
@@ -393,9 +390,7 @@ def build_area_features(mapping_path, cache_dir, out_path=None):
             features[feature_name] = _nearest_distance(station_xy, xy).astype("float32")
         else:
             values = np.ones(len(xy), dtype=np.float64)
-            features[feature_name] = _ring_sums(station_xy, xy, values, radius).astype(
-                "float32"
-            )
+            features[feature_name] = _ring_sums(station_xy, xy, values, radius).astype("float32")
         log(f"Static: feature {feature_name} from {len(frame):,} {name} points")
 
     poi("subway", "subway_entrances_500m")

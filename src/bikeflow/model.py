@@ -153,9 +153,7 @@ def fit_shrinkage_bins(base, residual, truth, groups, global_weight, min_rows=25
         if int(mask.sum()) < min_rows:
             weights[str(key)] = float(global_weight)
         else:
-            weights[str(key)] = fit_shrinkage(
-                base[mask], residual[mask], truth[mask]
-            )
+            weights[str(key)] = fit_shrinkage(base[mask], residual[mask], truth[mask])
     return weights
 
 
@@ -302,9 +300,7 @@ def train_poisson_model(
     windows = utc_naive(frame.window_start_utc)
     train_mask = windows < val_ts
     val_mask = (windows >= val_ts) & (windows < test_ts)
-    base_mean, key_means = per_row_key_offset(
-        frame, horizon, val_start, flow, statistic="mean"
-    )
+    base_mean, key_means = per_row_key_offset(frame, horizon, val_start, flow, statistic="mean")
     np.save(Path(version_dir) / f"{horizon}min_{flow}_poisson_base.npy", key_means)
     offset = np.log(np.maximum(base_mean, 1e-6))
     train_set = lgb.Dataset(
@@ -336,9 +332,7 @@ def train_poisson_model(
         valid_sets=[val_set],
         callbacks=[lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)],
     )
-    test_base = base_mean[
-        (windows >= test_ts)
-    ]
+    test_base = base_mean[(windows >= test_ts)]
     pred = poisson_predict(booster, test, feature_names, test_base)
     poisson_mae = mae(pred, truth)
     log(f"Poisson {horizon}min {flow}: test MAE {poisson_mae:.3f}")
@@ -493,9 +487,7 @@ def run_training(
                         elif name in ("latitude", "longitude"):
                             values.append(round(float(value), 5))
                         else:
-                            values.append(
-                                round(float(value), 4) if pd.notna(value) else None
-                            )
+                            values.append(round(float(value), 4) if pd.notna(value) else None)
                     station_context_meta[str(int(row.station_code))] = values
         frame = features_build(
             frame,
@@ -535,9 +527,7 @@ def run_training(
                 global_weight = fit_shrinkage(base_val, residual, truth_val)
             if calibrate and shrinkage == "hour":
                 val_hours = frame.loc[val_mask, "hour"].to_numpy(np.int64)
-                bins = fit_shrinkage_bins(
-                    base_val, residual, truth_val, val_hours, global_weight
-                )
+                bins = fit_shrinkage_bins(base_val, residual, truth_val, val_hours, global_weight)
                 entry = {
                     "mode": "hour",
                     "global": float(global_weight),
@@ -546,9 +536,7 @@ def run_training(
             elif calibrate and shrinkage == "busy":
                 thresholds = fit_busy_thresholds(base[train_mask])
                 busy_bins = np.digitize(base_val, thresholds)
-                bins = fit_shrinkage_bins(
-                    base_val, residual, truth_val, busy_bins, global_weight
-                )
+                bins = fit_shrinkage_bins(base_val, residual, truth_val, busy_bins, global_weight)
                 entry = {
                     "mode": "busy",
                     "global": float(global_weight),
@@ -571,8 +559,12 @@ def run_training(
             booster.booster_.save_model(str(model_path))
             weights_test = calibration_weight(
                 entry,
-                hours=test.hour.to_numpy(np.int64) if isinstance(entry, dict) and entry.get("mode") == "hour" else None,
-                base=test.base.to_numpy() if isinstance(entry, dict) and entry.get("mode") == "busy" else None,
+                hours=test.hour.to_numpy(np.int64)
+                if isinstance(entry, dict) and entry.get("mode") == "hour"
+                else None,
+                base=test.base.to_numpy()
+                if isinstance(entry, dict) and entry.get("mode") == "busy"
+                else None,
             )
             model_pred = test.base.to_numpy() + weights_test * booster.predict(test[feature_names])
             base_pred = pd.Series(

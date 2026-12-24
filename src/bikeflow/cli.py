@@ -65,9 +65,7 @@ def main():
     train.add_argument("--colsample", type=float, default=0.9)
     train.add_argument("--learning-rate", type=float, default=0.05)
     train.add_argument("--offset", choices=("mean", "median"), default="mean")
-    train.add_argument(
-        "--shrinkage", choices=("global", "hour", "busy"), default="global"
-    )
+    train.add_argument("--shrinkage", choices=("global", "hour", "busy"), default="global")
     train.add_argument(
         "--poisson", action="store_true", help="Also train Poisson mean models for scoring"
     )
@@ -97,9 +95,7 @@ def main():
     train_live.add_argument("--models", type=Path, default=Path("data/models"))
     train_live.add_argument("--horizon", type=int, choices=(30, 60), default=30)
     train_live.add_argument("--flow", choices=("departures", "arrivals"), default="departures")
-    train_live.add_argument(
-        "--weather-cache", type=Path, default=Path("data/raw/weather_ext")
-    )
+    train_live.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
     train_live.add_argument("--events", type=Path, default=None)
     weather_fetch = sub.add_parser(
         "weather-fetch", help="Cache historical hourly forecasts for training"
@@ -139,12 +135,8 @@ def main():
         default=Path("reports/first-session/station_mapping.csv"),
     )
     static.add_argument("--cache", type=Path, default=Path("data/static/sources"))
-    static.add_argument(
-        "--out", type=Path, default=Path("data/static/station_area_features.csv")
-    )
-    rolling = sub.add_parser(
-        "rolling-eval", help="Rolling-origin model evaluation across the year"
-    )
+    static.add_argument("--out", type=Path, default=Path("data/static/station_area_features.csv"))
+    rolling = sub.add_parser("rolling-eval", help="Rolling-origin model evaluation across the year")
     rolling.add_argument("--targets", type=Path, default=Path("data/processed/v2"))
     rolling.add_argument("--folds", type=int, default=6)
     rolling.add_argument("--val-days", type=int, default=14)
@@ -219,12 +211,27 @@ def main():
     warning.add_argument("--horizon", type=int, choices=(30, 60), default=30)
     warning.add_argument("--sample-minutes", type=int, default=10)
     warning.add_argument("--window-chunk", type=int, default=100)
+    warning.add_argument("--snapshot-tolerance-minutes", type=int, default=2)
     warning.add_argument("--max-windows", type=int, default=None)
     warning.add_argument("--topk", nargs="+", type=int, default=[10, 20, 50])
-    warning.add_argument(
-        "--weather-cache", type=Path, default=Path("data/raw/weather_ext")
-    )
+    warning.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
     warning.add_argument("--out", type=Path, default=None)
+    hash_password = sub.add_parser(
+        "hash-password", help="Generate a PBKDF2 password hash for BIKEFLOW_USERS_FILE"
+    )
+    hash_password.add_argument("--iterations", type=int, default=260000)
+    hash_password.add_argument(
+        "--password-env",
+        default=None,
+        help="Read the password from this environment variable instead of prompting",
+    )
+    sub.add_parser("generate-secret", help="Generate a random BIKEFLOW_JWT_SECRET value")
+    save_eval = sub.add_parser(
+        "record-evaluation", help="Store an evaluation JSON report in the configured store"
+    )
+    save_eval.add_argument("--name", required=True)
+    save_eval.add_argument("--file", type=Path, required=True)
+    save_eval.add_argument("--store", default=None)
     serve = sub.add_parser("serve", help="Serve forecasts and the ranked queue")
     serve.add_argument("--version", default="v1")
     serve.add_argument("--models", type=Path, default=Path("data/models"))
@@ -259,9 +266,7 @@ def main():
     if args.command == "extend-targets":
         from .incremental import extend_targets
 
-        manifest = extend_targets(
-            args.previous, args.archive, args.mapping, args.out, args.month
-        )
+        manifest = extend_targets(args.previous, args.archive, args.mapping, args.out, args.month)
         print(json.dumps({"months": len(manifest["months"]), "out": str(args.out)}, indent=2))
     if args.command == "train":
         from .model import run_training
@@ -460,8 +465,50 @@ def main():
             max_windows=args.max_windows,
             topk=tuple(args.topk),
             window_chunk=args.window_chunk,
+            snapshot_tolerance_minutes=args.snapshot_tolerance_minutes,
         )
         print(json.dumps(result, indent=2, default=str))
+    if args.command == "hash-password":
+        import getpass
+
+        from .auth import hash_password as make_hash
+
+        password = os.getenv(args.password_env) if args.password_env else None
+        if password is None:
+            password = getpass.getpass("Password: ")
+            confirm = getpass.getpass("Confirm password: ")
+            if password != confirm:
+                raise SystemExit("Passwords do not match")
+        print(make_hash(password, iterations=args.iterations))
+    if args.command == "generate-secret":
+        import secrets
+
+        print(secrets.token_urlsafe(48))
+    if args.command == "warning-lead-eval":
+        from .warning_eval import evaluate_lead_times
+
+        result = evaluate_lead_times(
+            args.models / args.version,
+            args.data_dir,
+            args.start,
+            args.end,
+            horizon=args.horizon,
+            sample_minutes=args.sample_minutes,
+            lead_times=tuple(args.lead_times),
+            weather_cache=args.weather_cache,
+            out_path=args.out,
+            max_windows=args.max_windows,
+            window_chunk=args.window_chunk,
+        )
+        print(json.dumps(result, indent=2, default=str))
+    if args.command == "record-evaluation":
+        from .gbfs import utc_now
+        from .store import Store
+
+        payload = json.loads(args.file.read_text())
+        store = Store.from_data_dir(args.data_dir, args.store)
+        count = store.save_evaluation(args.name, payload.get("generated_at", utc_now()), payload)
+        print(json.dumps({"saved": count, "name": args.name, "storage": store.backend}, indent=2))
     if args.command == "serve":
         import uvicorn
 

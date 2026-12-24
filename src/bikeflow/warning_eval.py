@@ -65,6 +65,8 @@ def build_availability_outcomes(
     sample_minutes=10,
     max_windows=None,
     windows=None,
+    snapshot_tolerance_minutes=2,
+    issue_lag_minutes=0,
 ):
     """Build issue-state + observed empty/full outcomes per station/window.
 
@@ -88,10 +90,7 @@ def build_availability_outcomes(
             f"No raw snapshots between {windows[0]} and {search_end} under {data_dir}/raw/gbfs"
         )
     times = [stamp for stamp, _ in polls]
-    log(
-        f"Warning: {len(polls):,} archived polls, {len(windows):,} target windows "
-        f"({horizon}min)"
-    )
+    log(f"Warning: {len(polls):,} archived polls, {len(windows):,} target windows ({horizon}min)")
     cache = {}
 
     def poll_state(index):
@@ -138,13 +137,19 @@ def build_availability_outcomes(
         "went_full": [],
         "new_empty": [],
         "new_full": [],
+        "outcome_observed": [],
+        "end_bikes": [],
+        "end_docks": [],
+        "end_observed": [],
     }
     total_rows = 0
+    tolerance_seconds = float(snapshot_tolerance_minutes) * 60.0
     for number, window in enumerate(windows, 1):
-        issue_index = bisect.bisect_right(times, window.to_pydatetime()) - 1
+        issue_anchor = window - pd.Timedelta(minutes=int(issue_lag_minutes))
+        issue_index = bisect.bisect_right(times, issue_anchor.to_pydatetime()) - 1
         if issue_index < 0:
             continue
-        issue_age = (window.to_pydatetime() - times[issue_index]).total_seconds()
+        issue_age = (issue_anchor.to_pydatetime() - times[issue_index]).total_seconds()
         if issue_age > 900:
             continue
         issue_states = poll_state(issue_index)
@@ -158,10 +163,29 @@ def build_availability_outcomes(
                 outcome_indices.append(index)
             sample += pd.Timedelta(minutes=sample_minutes)
         outcome_states = [poll_state(index) for index in outcome_indices]
+        # Closest snapshot to the forecast horizon end within the matching
+        # tolerance is the target for station-inventory evaluation. Missing or
+        # too-distant snapshots are marked unevaluable rather than zero-filled.
+        window_end = window + pd.Timedelta(minutes=horizon)
+        position = bisect.bisect_left(times, window_end.to_pydatetime())
+        end_candidates = []
+        if position < len(times):
+            end_candidates.append(position)
+        if position > 0:
+            end_candidates.append(position - 1)
+        end_index = None
+        best_delta = None
+        for candidate in end_candidates:
+            delta = abs((times[candidate] - window_end.to_pydatetime()).total_seconds())
+            if delta <= tolerance_seconds and (best_delta is None or delta < best_delta):
+                best_delta = delta
+                end_index = candidate
+        end_states = poll_state(end_index) if end_index is not None else {}
         window_index = number - 1
         codes, bikes_list, docks_list, cap_list = [], [], [], []
         rent_list, empty_list, full_list = [], [], []
         went_empty_list, went_full_list, new_empty_list, new_full_list = [], [], [], []
+        observed_list, end_bikes_list, end_docks_list, end_observed_list = [], [], [], []
         for code, state in issue_states.items():
             if not _eligible_issue(state):
                 continue
@@ -170,6 +194,7 @@ def build_availability_outcomes(
             capacity = int(state["capacity"]) or (bikes + docks)
             went_empty = False
             went_full = False
+            observed = False
             for future in outcome_states:
                 next_state = future.get(code)
                 if (
@@ -178,10 +203,15 @@ def build_availability_outcomes(
                     or not next_state.get("is_renting")
                 ):
                     continue
+                observed = True
                 if next_state["bikes"] == 0:
                     went_empty = True
                 if next_state["docks"] == 0:
                     went_full = True
+            end_state = end_states.get(code) if end_states else None
+            end_ok = bool(
+                end_state and end_state.get("is_installed") and end_state.get("is_renting")
+            )
             codes.append(code)
             bikes_list.append(bikes)
             docks_list.append(docks)
@@ -193,6 +223,10 @@ def build_availability_outcomes(
             went_full_list.append(went_full)
             new_empty_list.append(went_empty and bikes > 0)
             new_full_list.append(went_full and docks > 0)
+            observed_list.append(observed)
+            end_bikes_list.append(int(end_state["bikes"]) if end_ok else -1)
+            end_docks_list.append(int(end_state["docks"]) if end_ok else -1)
+            end_observed_list.append(end_ok)
         count = len(codes)
         if count:
             columns["station_code"].append(np.asarray(codes, dtype=np.int32))
@@ -215,6 +249,10 @@ def build_availability_outcomes(
             columns["went_full"].append(np.asarray(went_full_list, dtype=bool))
             columns["new_empty"].append(np.asarray(new_empty_list, dtype=bool))
             columns["new_full"].append(np.asarray(new_full_list, dtype=bool))
+            columns["outcome_observed"].append(np.asarray(observed_list, dtype=bool))
+            columns["end_bikes"].append(np.asarray(end_bikes_list, dtype=np.int32))
+            columns["end_docks"].append(np.asarray(end_docks_list, dtype=np.int32))
+            columns["end_observed"].append(np.asarray(end_observed_list, dtype=bool))
             total_rows += count
         if number % 500 == 0:
             log(
@@ -236,6 +274,7 @@ def build_availability_outcomes(
         f"{frame.went_full.mean() * 100:.1f}% full"
     )
     return frame
+
 
 def _load_model_bundle(models_dir, data_dir):
     models_dir = Path(models_dir)
@@ -266,7 +305,9 @@ def _load_model_bundle(models_dir, data_dir):
             Path(data_dir) / "events" / "nyc_events.csv",
             Path(data_dir) / "events.csv",
         ]
-        events = load_events(next((path for path in candidates if path and Path(path).exists()), None))
+        events = load_events(
+            next((path for path in candidates if path and Path(path).exists()), None)
+        )
     l1_models, base_tables, decision_models, decision_tables = {}, {}, {}, {}
     for horizon in (30, 60):
         for flow in ("departures", "arrivals"):
@@ -410,6 +451,16 @@ def score_outcomes(outcomes, bundle, weather_frame, horizon, chunk_size=250_000)
                 "went_empty",
                 "went_full",
             ]
+            + [
+                name
+                for name in (
+                    "outcome_observed",
+                    "end_bikes",
+                    "end_docks",
+                    "end_observed",
+                )
+                if name in outcomes
+            ]
         ].copy()
         if "new_empty" in outcomes:
             part["new_empty"] = outcomes.iloc[index]["new_empty"].to_numpy()
@@ -417,8 +468,16 @@ def score_outcomes(outcomes, bundle, weather_frame, horizon, chunk_size=250_000)
         else:
             part["new_empty"] = part.went_empty & (part.bikes > 0)
             part["new_full"] = part.went_full & (part.docks > 0)
+        if "outcome_observed" not in part:
+            part["outcome_observed"] = True
         part["forecast_departures"] = predictions["departures"].astype("float32")
         part["forecast_arrivals"] = predictions["arrivals"].astype("float32")
+        part["expected_bikes_after"] = np.maximum(
+            0.0, chunk.bikes.to_numpy() + predictions["arrivals"] - predictions["departures"]
+        ).astype("float32")
+        part["expected_docks_after"] = np.maximum(
+            0.0, chunk.docks.to_numpy() + predictions["departures"] - predictions["arrivals"]
+        ).astype("float32")
         for field, dtype in (
             ("risk_score", "float32"),
             ("p_empty", "float32"),
@@ -433,6 +492,7 @@ def score_outcomes(outcomes, bundle, weather_frame, horizon, chunk_size=250_000)
     scored = pd.concat(parts, ignore_index=True)
     scored["state"] = pd.Categorical(scored["state"])
     return scored
+
 
 def _topk_metrics(frame, score_column, event_column, topk):
     """Per-window top-K precision/lift for a ranking score vs observed events."""
@@ -462,7 +522,11 @@ def _topk_metrics(frame, score_column, event_column, topk):
 
 
 def warning_metrics(scored, horizon=30, topk=(10, 20, 50)):
+    total_rows = len(scored)
     frame = scored.copy()
+    if "outcome_observed" in frame:
+        frame = frame[frame["outcome_observed"].fillna(False)].copy()
+    unevaluable_rows = total_rows - len(frame)
     frame["went_any"] = frame.went_empty | frame.went_full
     frame["new_any"] = frame.new_empty | frame.new_full
     frame["flagged_any"] = frame.state.isin(["warning", "critical"])
@@ -475,6 +539,8 @@ def warning_metrics(scored, horizon=30, topk=(10, 20, 50)):
     result = {
         "horizon_min": int(horizon),
         "rows": rows,
+        "rows_total": int(total_rows),
+        "unevaluable_rows": int(unevaluable_rows),
         "windows": windows,
         "event_rate_any": float(frame.went_any.mean()) if rows else 0.0,
         "event_rate_empty": float(frame.went_empty.mean()) if rows else 0.0,
@@ -493,6 +559,8 @@ def warning_metrics(scored, horizon=30, topk=(10, 20, 50)):
     for name, flag, truth in (
         ("any", "flagged_any", "went_any"),
         ("critical_any", "flagged_critical", "went_any"),
+        ("new_any", "flagged_any", "new_any"),
+        ("new_critical_any", "flagged_critical", "new_any"),
         ("empty", "flagged_any", "went_empty"),
         ("full", "flagged_any", "went_full"),
     ):
@@ -501,16 +569,34 @@ def warning_metrics(scored, horizon=30, topk=(10, 20, 50)):
         fn = int((~frame[flag] & frame[truth]).sum())
         result[f"{name}_precision"] = tp / (tp + fp) if tp + fp else None
         result[f"{name}_recall"] = tp / (tp + fn) if tp + fn else None
-        result[f"{name}_f1"] = (
-            2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None
-        )
+        result[f"{name}_f1"] = 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None
     result["topk_priority"] = _topk_metrics(frame, "priority_score", "went_any", topk)
     result["topk_priority_new"] = _topk_metrics(frame, "priority_score", "new_any", topk)
     result["topk_p_empty"] = _topk_metrics(frame, "p_empty", "went_empty", topk)
     result["topk_p_full"] = _topk_metrics(frame, "p_full", "went_full", topk)
-    result["topk_baseline_imbalance"] = _topk_metrics(
-        frame, "current_imbalance", "went_any", topk
-    )
+    result["topk_baseline_imbalance"] = _topk_metrics(frame, "current_imbalance", "went_any", topk)
+    # Station inventory estimate evaluated against the later GBFS snapshot at
+    # the horizon end, within the matching tolerance. Missing outcomes are
+    # reported as unevaluable, never counted as zero error.
+    if "end_observed" in scored and "expected_bikes_after" in scored:
+        end_mask = scored["end_observed"].fillna(False) & (scored["end_bikes"] >= 0)
+        evaluable_inventory = scored[end_mask]
+        result["inventory_evaluable_rows"] = int(len(evaluable_inventory))
+        result["inventory_missing_rows"] = int(len(scored) - len(evaluable_inventory))
+        if len(evaluable_inventory):
+            bikes_error = (
+                evaluable_inventory["expected_bikes_after"] - evaluable_inventory["end_bikes"]
+            )
+            docks_error = (
+                evaluable_inventory["expected_docks_after"] - evaluable_inventory["end_docks"]
+            )
+            result["inventory_bikes_mae"] = float(bikes_error.abs().mean())
+            result["inventory_docks_mae"] = float(docks_error.abs().mean())
+            result["inventory_bikes_bias"] = float(bikes_error.mean())
+            result["inventory_docks_bias"] = float(docks_error.mean())
+        else:
+            result["inventory_bikes_mae"] = None
+            result["inventory_docks_mae"] = None
     return result
 
 
@@ -526,6 +612,7 @@ def evaluate_warnings(
     max_windows=None,
     topk=(10, 20, 50),
     window_chunk=100,
+    snapshot_tolerance_minutes=2,
 ):
     bundle = _load_model_bundle(models_dir, data_dir)
     station_codes = bundle["metadata"].get("station_codes", {})
@@ -545,10 +632,7 @@ def evaluate_warnings(
     chunk_count = (len(windows) + int(window_chunk) - 1) // int(window_chunk)
     for number, offset in enumerate(range(0, len(windows), int(window_chunk)), 1):
         chunk_windows = windows[offset : offset + int(window_chunk)]
-        log(
-            f"Warning: window chunk {number}/{chunk_count} "
-            f"({offset:,}/{len(windows):,} windows)"
-        )
+        log(f"Warning: window chunk {number}/{chunk_count} ({offset:,}/{len(windows):,} windows)")
         outcomes = build_availability_outcomes(
             data_dir,
             station_codes,
@@ -557,6 +641,7 @@ def evaluate_warnings(
             horizon=horizon,
             sample_minutes=sample_minutes,
             windows=chunk_windows,
+            snapshot_tolerance_minutes=snapshot_tolerance_minutes,
         )
         if outcomes.empty:
             continue
@@ -575,6 +660,7 @@ def evaluate_warnings(
             "range_start": str(scored.window_start_utc.min()),
             "range_end": str(scored.window_start_utc.max()),
             "sample_minutes": sample_minutes,
+            "snapshot_tolerance_minutes": snapshot_tolerance_minutes,
         }
     )
     log(
@@ -587,3 +673,104 @@ def evaluate_warnings(
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(metrics, indent=2) + "\n")
     return metrics
+
+
+def evaluate_lead_times(
+    models_dir,
+    data_dir,
+    start,
+    end,
+    horizon=30,
+    sample_minutes=10,
+    lead_times=(30, 60),
+    weather_cache=Path("data/raw/weather_ext"),
+    out_path=None,
+    max_windows=None,
+    window_chunk=60,
+):
+    """Measure warning capture when the same target window is issued earlier.
+
+    For each lead time L (minutes before the target window start), the issue
+    snapshot is moved back to window - L while the target calendar window and
+    outcome labels stay fixed. A station flagged on an earlier issue snapshot
+    for an event that later occurs therefore gives a lead-time capture.
+    """
+    bundle = _load_model_bundle(models_dir, data_dir)
+    station_codes = bundle["metadata"].get("station_codes", {})
+    windows = _window_starts(start, end, horizon)
+    if max_windows is not None:
+        windows = windows[: int(max_windows)]
+    if not len(windows):
+        raise ValueError("Empty window range")
+    weather_frame = None
+    if "weather" in bundle["feature_groups"]:
+        weather_frame = load_weather(
+            str(windows[0].date()),
+            str((windows[-1] + pd.Timedelta(days=2)).date()),
+            weather_cache,
+        )
+    report = {}
+    for lag in lead_times:
+        lag = int(lag)
+        parts = []
+        chunk_count = (len(windows) + int(window_chunk) - 1) // int(window_chunk)
+        for number, offset in enumerate(range(0, len(windows), int(window_chunk)), 1):
+            chunk_windows = windows[offset : offset + int(window_chunk)]
+            log(
+                f"Lead-time {lag}min: chunk {number}/{chunk_count} "
+                f"({offset:,}/{len(windows):,} windows)"
+            )
+            outcomes = build_availability_outcomes(
+                data_dir,
+                station_codes,
+                start,
+                end,
+                horizon=horizon,
+                sample_minutes=sample_minutes,
+                windows=chunk_windows,
+                issue_lag_minutes=lag,
+            )
+            if outcomes.empty:
+                continue
+            parts.append(score_outcomes(outcomes, bundle, weather_frame, horizon))
+            del outcomes
+            gc.collect()
+        if not parts:
+            report[str(lag)] = {"lead_minutes": lag, "rows": 0}
+            continue
+        scored = pd.concat(parts, ignore_index=True)
+        metrics = warning_metrics(scored, horizon=horizon, topk=(10, 20, 50))
+        report[str(lag)] = {
+            "lead_minutes": lag,
+            "rows": metrics["rows"],
+            "windows": metrics["windows"],
+            "event_rate_any": metrics["event_rate_any"],
+            "event_rate_new_any": metrics.get("event_rate_new_any"),
+            "flagged_rate": metrics["flagged_rate"],
+            "critical_rate": metrics["critical_rate"],
+            "any_precision": metrics["any_precision"],
+            "any_recall": metrics["any_recall"],
+            "critical_any_precision": metrics["critical_any_precision"],
+            "critical_any_recall": metrics["critical_any_recall"],
+            "new_any_precision": metrics.get("new_any_precision"),
+            "new_any_recall": metrics.get("new_any_recall"),
+            "topk_priority_precision_at_10": metrics["topk_priority"].get("precision_at_10"),
+            "topk_priority_lift_at_10": metrics["topk_priority"].get("lift_at_10"),
+        }
+        log(
+            f"Lead-time {lag}min: flagged rate {metrics['flagged_rate'] * 100:.1f}%, "
+            f"any recall {metrics['any_recall']:.3f}, new recall "
+            f"{metrics.get('new_any_recall')}"
+        )
+    result = {
+        "model_version": bundle["metadata"].get("version"),
+        "range_start": str(windows[0]),
+        "range_end": str(windows[-1]),
+        "sample_minutes": sample_minutes,
+        "lead_times": report,
+    }
+    if out_path is not None:
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(result, indent=2) + "\n")
+    return result

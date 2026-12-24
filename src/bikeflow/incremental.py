@@ -47,7 +47,9 @@ def extend_targets(
     evidence, events, spans = scan_month(archive, matched)
     manifest["months"].append(evidence)
     manifest["generated_at"] = utc_now()
-    old_spans_frame = pd.read_csv(out_dir / "station_spans.csv", dtype={"first_day": str, "last_day": str})
+    old_spans_frame = pd.read_csv(
+        out_dir / "station_spans.csv", dtype={"first_day": str, "last_day": str}
+    )
     old_spans = {
         str(row.station_id): (str(row.first_day), str(row.last_day))
         for row in old_spans_frame.itertuples()
@@ -136,9 +138,7 @@ def extend_targets(
             files = write_month_partition(
                 dep_frame, arr_frame, spans, year, month, horizon, part_dir
             )
-            log(
-                f"Incremental: wrote {horizon}min {year}-{month:02d} in {files} files"
-            )
+            log(f"Incremental: wrote {horizon}min {year}-{month:02d} in {files} files")
     # Keep the previous baseline file untouched; refresh manifest metadata.
     manifest["limitations"] = manifest.get("limitations", [])
     manifest["extended_with"] = [month_tag]

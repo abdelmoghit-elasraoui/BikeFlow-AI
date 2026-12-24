@@ -77,9 +77,7 @@ def fetch_espn_events(out_path):
                 )
                 count += 1
             log(f"Events: {venue} {season} -> {count} events")
-    frame = pd.DataFrame(rows).drop_duplicates(
-        subset=["venue", "start_utc", "event"]
-    )
+    frame = pd.DataFrame(rows).drop_duplicates(subset=["venue", "start_utc", "event"])
     frame = frame.sort_values("start_utc").reset_index(drop=True)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

@@ -209,6 +209,15 @@ Completion evidence: a dispatcher can inspect a station, compare both horizons, 
 
 ## Sprint 3 robustness security and evaluation
 
+**Sprint 3 completed 24 December 2026 on branch `feat/model-improvements`
+(PR #30, not merged/deployed; production remains `v5`).** Feed/weather
+validation, retries/rate limits, missing/duplicate/capacity/station-change/
+inference failure handling, baseline fallback, JWT operator/admin roles,
+PBKDF2 hashing, environment-only secrets, per-endpoint validation, warning and
+inventory/lead-time evaluation, leakage/DST/duplicate/stale/quantity tests and
+the Sprint 1–3 compliance audit are delivered. Evidence:
+`reports/sprint3/REPORT.md` and `reports/sprint3/VERIFICATION.txt`.
+
 Teacher milestone: Session 9, including peer-review fixes.
 
 - Validate feed schemas, counts, timestamps, station flags, and weather payloads. Exclude closed/unavailable stations from actionable recommendations.

@@ -35,7 +35,9 @@ def _write_test_snapshot(data_dir, poll_id, stations, now):
         "station_status": {"payload": {"data": {"stations": stations}}},
         "station_information": {
             "payload": {
-                "data": {"stations": [{"station_id": s["station_id"], "capacity": 20} for s in stations]}
+                "data": {
+                    "stations": [{"station_id": s["station_id"], "capacity": 20} for s in stations]
+                }
             }
         },
     }
@@ -191,9 +193,19 @@ def test_static_area_features_build_from_cached_sources(tmp_path):
         }
     ).to_csv(cache / "pluto.csv.gz", index=False, compression="gzip")
     # Two tracts: one near s1, one near s2
-    pd.DataFrame({"tract": ["36061000100", "36081000100"], "latitude": [40.7505, 40.9005], "longitude": [-73.9905, -73.9005]}).to_csv(cache / "tract_centroids.csv", index=False)
-    pd.DataFrame({"tract": ["36061000100", "36081000100"], "population": [100, 5000]}).to_csv(cache / "acs_tracts.csv", index=False)
-    pd.DataFrame({"tract": ["36061000100", "36081000100"], "jobs": [1000, 10]}).to_csv(cache / "lodes_tracts.csv", index=False)
+    pd.DataFrame(
+        {
+            "tract": ["36061000100", "36081000100"],
+            "latitude": [40.7505, 40.9005],
+            "longitude": [-73.9905, -73.9005],
+        }
+    ).to_csv(cache / "tract_centroids.csv", index=False)
+    pd.DataFrame({"tract": ["36061000100", "36081000100"], "population": [100, 5000]}).to_csv(
+        cache / "acs_tracts.csv", index=False
+    )
+    pd.DataFrame({"tract": ["36061000100", "36081000100"], "jobs": [1000, 10]}).to_csv(
+        cache / "lodes_tracts.csv", index=False
+    )
     for name in ("subway", "parks", "universities", "water"):
         pd.DataFrame({"latitude": [40.7503], "longitude": [-73.9903]}).to_csv(
             cache / f"osm_{name}.csv.gz", index=False, compression="gzip"
@@ -301,7 +313,12 @@ def test_rolling_evaluate_reports_variant_improvement(tiny_dataset, tmp_path):
         tiny_dataset,
         mapping_path=tmp_path / "missing.csv",
         variants=[
-            {"name": "base", "feature_groups": ["calendar"], "trees": 15, "offset_statistic": "median"}
+            {
+                "name": "base",
+                "feature_groups": ["calendar"],
+                "trees": 15,
+                "offset_statistic": "median",
+            }
         ],
         folds=2,
         min_train_days=20,
@@ -424,9 +441,9 @@ def test_api_serves_model_with_area_school_daylight_and_events(tiny_dataset, tmp
         }
     ).to_csv(mapping, index=False)
     area = tmp_path / "area.csv"
-    pd.DataFrame(
-        {"station_id": ["a", "b"], **{name: [1.0, 2.0] for name in AREA_FEATURES}}
-    ).to_csv(area, index=False)
+    pd.DataFrame({"station_id": ["a", "b"], **{name: [1.0, 2.0] for name in AREA_FEATURES}}).to_csv(
+        area, index=False
+    )
     events = tmp_path / "events.csv"
     pd.DataFrame(
         {
@@ -481,3 +498,110 @@ def test_cold_start_evaluate_withheld_stations(tiny_dataset, tmp_path):
     assert entry["heldout_stations"] == 1
     assert entry["test_rows"] > 0
     assert entry["mae"] >= 0
+
+
+def test_warning_outcomes_mark_missing_unevaluable_and_match_inventory(tmp_path):
+    from bikeflow.warning_eval import build_availability_outcomes, warning_metrics
+
+    data_dir = tmp_path / "data"
+    root = data_dir / "raw" / "gbfs" / "2026" / "01" / "10"
+    root.mkdir(parents=True)
+    for stamp in (
+        pd.Timestamp("2026-01-10 01:00", tz="UTC"),
+        pd.Timestamp("2026-01-10 01:32", tz="UTC"),
+    ):
+        name = stamp.strftime("%Y%m%dT%H%M%S") + "000000Z-test.json.gz"
+        status = [
+            {
+                "station_id": "a",
+                "num_bikes_available": 4,
+                "num_docks_available": 16,
+                "is_installed": 1,
+                "is_renting": 1,
+                "is_returning": 1,
+            }
+        ]
+        information = [{"station_id": "a", "capacity": 20}]
+        with gzip.open(root / name, "wt", encoding="utf-8") as stream:
+            json.dump(
+                {
+                    "poll_id": name,
+                    "station_status": {"payload": {"data": {"stations": status}}},
+                    "station_information": {"payload": {"data": {"stations": information}}},
+                },
+                stream,
+            )
+    # The only later snapshot (01:32) is 2 minutes after the 01:30 horizon end:
+    # matched at tolerance=2, missing at tolerance=1. No intermediate sample
+    # was observed, so warning outcome is marked unevaluable, not a false negative.
+    outcomes = build_availability_outcomes(
+        data_dir,
+        {"a": 0},
+        "2026-01-10 01:00",
+        "2026-01-10 02:00",
+        horizon=30,
+        sample_minutes=10,
+        windows=[pd.Timestamp("2026-01-10 01:00", tz="UTC")],
+        snapshot_tolerance_minutes=2,
+        max_windows=1,
+    )
+    assert len(outcomes) == 1
+    row = outcomes.iloc[0]
+    assert bool(row.outcome_observed) is False
+    assert bool(row.end_observed) is True
+    assert int(row.end_bikes) == 4 and int(row.end_docks) == 16
+
+    strict = build_availability_outcomes(
+        data_dir,
+        {"a": 0},
+        "2026-01-10 01:00",
+        "2026-01-10 02:00",
+        horizon=30,
+        sample_minutes=10,
+        windows=[pd.Timestamp("2026-01-10 01:00", tz="UTC")],
+        snapshot_tolerance_minutes=1,
+        max_windows=1,
+    )
+    assert bool(strict.iloc[0].end_observed) is False
+
+    scored = outcomes.copy()
+    for column, value in (
+        ("state", "normal"),
+        ("p_empty", 0.1),
+        ("p_full", 0.1),
+        ("risk_score", 0.0),
+        ("priority_score", 0.0),
+        ("expected_bikes_after", 4.0),
+        ("expected_docks_after", 16.0),
+    ):
+        scored[column] = value
+    metrics = warning_metrics(scored, horizon=30, topk=(1,))
+    assert metrics["rows"] == 0
+    assert metrics["rows_total"] == 1
+    assert metrics["unevaluable_rows"] == 1
+    assert metrics["inventory_evaluable_rows"] == 1
+    assert metrics["inventory_bikes_mae"] == 0.0
+    assert metrics["inventory_docks_mae"] == 0.0
+
+
+def test_evaluate_warning_lead_times(tiny_dataset, tmp_path):
+    from bikeflow.warning_eval import evaluate_lead_times
+
+    run_training(tiny_dataset, tmp_path / "models", "vlead", months=("tiny",), trees=20)
+    data_dir = tmp_path / "data"
+    _write_availability_polls(data_dir)
+    report = evaluate_lead_times(
+        tmp_path / "models" / "vlead",
+        data_dir,
+        "2026-01-10 00:00",
+        "2026-01-10 02:00",
+        horizon=30,
+        sample_minutes=10,
+        lead_times=(15,),
+        window_chunk=2,
+    )
+    assert "15" in report["lead_times"]
+    entry = report["lead_times"]["15"]
+    assert entry["lead_minutes"] == 15
+    assert entry["rows"] > 0
+    assert "any_recall" in entry and "topk_priority_precision_at_10" in entry
