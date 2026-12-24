@@ -223,3 +223,29 @@ def test_features_never_depend_on_labels_and_weather_does_not_look_ahead():
     # The 10:30 window uses the 10:00 forecast hour, never the later 11:00 value.
     assert joined.temperature_2m.tolist() == [1.0, 2.0]
     assert add_calendar(pd.DataFrame({"window_start_utc": stamps})).hour.tolist() == [6, 7]
+
+
+def test_gbfs_http_client_retries_transient_failure(monkeypatch):
+    payload = {"data": {"stations": []}}
+    calls = {"count": 0}
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, timeout=25):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise URLError("temporary network failure")
+        return Response(json.dumps(payload).encode())
+
+    monkeypatch.setattr(gbfs, "urlopen", fake_urlopen)
+    monkeypatch.setattr(gbfs.time, "sleep", lambda *_: None)
+    result = gbfs.get_json("https://example.com/gbfs", attempts=3)
+    assert calls["count"] == 2
+    assert result["payload"] == payload
+    with pytest.raises(ValueError, match="HTTPS"):
+        gbfs.get_json("http://insecure.example/gbfs")

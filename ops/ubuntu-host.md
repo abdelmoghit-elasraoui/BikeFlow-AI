@@ -238,6 +238,7 @@ BIKEFLOW_AUTH_RATE_LIMIT_PER_MINUTE=10
 ```
 
 ```bash
+chown bikeflow:bikeflow /etc/bikeflow-users.json
 chmod 600 /etc/bikeflow-users.json /etc/bikeflow.env
 systemctl restart bikeflow-api
 curl -s localhost:8000/health | python3 -m json.tool   # auth_enabled: true

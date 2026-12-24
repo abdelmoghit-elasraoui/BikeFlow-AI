@@ -1,7 +1,8 @@
 # Sprint 3 full verification (branch feat/model-improvements)
 
-## Local test/lint
+## Local test/lint (99 passed, 7 Postgres-env skips)
 .venv/bin/ruff check src tests
+.venv/bin/ruff format --check src tests
 .venv/bin/python -m pytest -q -W ignore::DeprecationWarning
 
 ## Security smoke (temporary env; do not commit secrets)
@@ -20,3 +21,8 @@ ssh bikeflow 'cd /srv/bikeflow && PYTHONPATH=/tmp/bikeflow_branch /srv/bikeflow/
 scp bikeflow:/tmp/warn_sprint3_30.json reports/sprint3/warning_eval_30min.json
 ssh bikeflow 'cd /srv/bikeflow && PYTHONPATH=/tmp/bikeflow_branch /srv/bikeflow/.venv/bin/python -c "from bikeflow.cli import main; main()" warning-lead-eval --models /srv/bikeflow/data/models --version v5 --data-dir /srv/bikeflow/data --start 2026-11-10 --end 2026-11-12 --horizon 30 --sample-minutes 10 --window-chunk 60 --lead-times 30 60 120 --weather-cache /tmp/weather_cache --out /tmp/warn_lead_30.json'
 scp bikeflow:/tmp/warn_lead_30.json reports/sprint3/warning_lead_30min.json
+
+## PostgreSQL schema verification (temporary DB on VPS, created and dropped)
+# Verified Store.init_schema() twice, prediction columns expected_bikes/expected_docks/state
+# and evaluations table on PostgreSQL via /tmp/bikeflow_branch2; output:
+# POSTGRES_SCHEMA_OK postgres 3.0 critical

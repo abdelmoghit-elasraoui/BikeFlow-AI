@@ -1,0 +1,59 @@
+{
+  "model_version": "v5",
+  "range_start": "2026-11-10 00:00:00+00:00",
+  "range_end": "2026-11-11 23:30:00+00:00",
+  "sample_minutes": 10,
+  "lead_times": {
+    "30": {
+      "lead_minutes": 30,
+      "rows": 196592,
+      "windows": 94,
+      "event_rate_any": 0.1635671848294946,
+      "event_rate_new_any": 0.06812586473508586,
+      "flagged_rate": 0.5909803043867502,
+      "critical_rate": 0.1072576707088793,
+      "any_precision": 0.2669948873319447,
+      "any_recall": 0.9646722229132977,
+      "critical_any_precision": 0.7700844162003225,
+      "critical_any_recall": 0.5049757432516482,
+      "new_any_precision": 0.1077791740545007,
+      "new_any_recall": 0.9349660270290451,
+      "topk_priority_precision_at_10": 0.7382978723404255,
+      "topk_priority_lift_at_10": 4.513728552032247
+    },
+    "60": {
+      "lead_minutes": 60,
+      "rows": 194468,
+      "windows": 93,
+      "event_rate_any": 0.1636824567538104,
+      "event_rate_new_any": 0.0788047390830368,
+      "flagged_rate": 0.5900919431474587,
+      "critical_rate": 0.103816566221692,
+      "any_precision": 0.2603656517419872,
+      "any_recall": 0.9386447174138418,
+      "critical_any_precision": 0.6968150973302293,
+      "critical_any_recall": 0.4419590964782759,
+      "new_any_precision": 0.11861895881625041,
+      "new_any_recall": 0.8882218597063621,
+      "topk_priority_precision_at_10": 0.6698924731182795,
+      "topk_priority_lift_at_10": 4.092634521767006
+    },
+    "120": {
+      "lead_minutes": 120,
+      "rows": 190224,
+      "windows": 91,
+      "event_rate_any": 0.16390150559340566,
+      "event_rate_new_any": 0.09219656825637143,
+      "flagged_rate": 0.5898467070401211,
+      "critical_rate": 0.09888342165026495,
+      "any_precision": 0.2475067511563862,
+      "any_recall": 0.8907242286227468,
+      "critical_any_precision": 0.6047846889952153,
+      "critical_any_recall": 0.36487266662390144,
+      "new_any_precision": 0.12781298182758036,
+      "new_any_recall": 0.8177101151784696,
+      "topk_priority_precision_at_10": 0.6175824175824177,
+      "topk_priority_lift_at_10": 3.7680094233818022
+    }
+  }
+}

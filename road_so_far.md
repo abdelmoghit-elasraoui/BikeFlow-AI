@@ -1413,13 +1413,18 @@ staged, verify on December labels before production promotion.
 
 ### 15.4 Warning quality (v5, November snapshots)
 
-`Warning evaluation` on `v5` over November snapshots (2,631,234
-station-windows, 1,269 windows, 10-minute sampling): any-event rate 14.9% (new
-events 4.1%); flagged 60.1%, precision 24.6% / recall 98.7%; critical precision
-82.7% / recall 61.4%; mean p_empty 0.0117 vs observed 6.9% empty rate, mean
-p_full 0.0167 vs 8.0% full rate (under-calibrated); top-K priority lift 5.0×,
-p_empty lift 10.1×, p_full lift 9.7×, new-event priority lift 2.6×; naive
-current-imbalance top-K precision 91.4% (persistent failures dominate).
+Warning evaluation on `v5` over November snapshots (2,631,017 evaluable of
+2,631,234 station-windows; 217 unevaluable; 1,269 windows; 10-minute sampling):
+any-event rate 14.9% (new events 4.1%); flagged 60.1%, precision 24.6% /
+recall 98.7%; critical precision 82.7% / recall 61.4%; new-any precision 6.6%
+/ recall 98.0%; mean p_empty 0.0117 vs 6.9% observed, mean p_full 0.0167 vs
+8.0% (under-calibrated); top-K priority lift 5.0×, p_empty 10.1×, p_full 9.7×,
+new-event priority lift 2.6×; naive current-imbalance top-K precision 91.4%.
+Inventory at horizon end (2-minute tolerance): 2,624,129 evaluable, 7,105
+missing/out-of-tolerance; bikes MAE 0.8999, docks MAE 0.8737, bias +0.0019 /
++0.0221. Lead-time sample (10–11 Nov, 94/93/91 windows): any recall 96.5% /
+93.9% / 89.1% at 30/60/120 min lead, critical recall 50.5% / 44.2% / 36.5%,
+top-K priority lift 4.51/4.09/3.77.
 
 ### 15.5 Cold-start withheld stations
 

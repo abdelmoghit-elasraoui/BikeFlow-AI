@@ -216,6 +216,21 @@ def main():
     warning.add_argument("--topk", nargs="+", type=int, default=[10, 20, 50])
     warning.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
     warning.add_argument("--out", type=Path, default=None)
+    lead = sub.add_parser(
+        "warning-lead-eval", help="Warning capture when issued earlier (lead-time evaluation)"
+    )
+    lead.add_argument("--models", type=Path, default=Path("data/models"))
+    lead.add_argument("--version", default="v5")
+    lead.add_argument("--data-dir", type=Path, default=Path("data"))
+    lead.add_argument("--start", required=True)
+    lead.add_argument("--end", required=True)
+    lead.add_argument("--horizon", type=int, choices=(30, 60), default=30)
+    lead.add_argument("--sample-minutes", type=int, default=10)
+    lead.add_argument("--window-chunk", type=int, default=60)
+    lead.add_argument("--lead-times", nargs="+", type=int, default=[30, 60])
+    lead.add_argument("--max-windows", type=int, default=None)
+    lead.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
+    lead.add_argument("--out", type=Path, default=None)
     hash_password = sub.add_parser(
         "hash-password", help="Generate a PBKDF2 password hash for BIKEFLOW_USERS_FILE"
     )

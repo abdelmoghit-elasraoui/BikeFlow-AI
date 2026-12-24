@@ -73,6 +73,19 @@ def assess_stations(states_list, departures, arrivals):
     )
     assessments = []
     for index, (recommendation, state_name) in enumerate(zip(recommendations, states)):
+        state = states_list[index] if index < len(states_list) else {}
+        flags_reported = any(key in state for key in ("is_installed", "is_renting", "is_returning"))
+        station_eligible = (
+            all(state.get(key) for key in ("is_installed", "is_renting", "is_returning"))
+            and (bikes[index] + docks[index]) > 0
+            if flags_reported
+            else True
+        )
+        if not station_eligible:
+            # Closed / non-renting / non-returning stations are never given an
+            # actionable recommendation, even if stale counts remain non-zero.
+            recommendation = "unavailable"
+            state_name = "unavailable"
         suggested = int(scored["suggested_bikes"][index])
         imbalance = float(scored["imbalance_ratio"][index])
         if recommendation in ("inspect", "unavailable"):
@@ -347,8 +360,17 @@ def create_app(
         weather = None
         if "weather" in feature_groups:
             # The archived forecast, read at request time: no external call on
-            # the serving path. Missing hours stay NaN and LightGBM handles it.
-            weather = load_live(data_dir / "weather")
+            # the serving path. Missing/corrupt hours become NaN and LightGBM
+            # handles them; a missing archive must not turn into an HTTP 500.
+            try:
+                weather = load_live(data_dir / "weather")
+            except Exception as error:
+                LOGGER.warning("Could not read live weather archive: %s", error)
+                weather = None
+            if weather is None:
+                weather = pd.DataFrame(
+                    {"weather_hour": pd.DatetimeIndex([], tz="UTC", name="weather_hour")}
+                )
         frame = build_feature_groups(
             frame,
             feature_groups,
@@ -544,6 +566,7 @@ def create_app(
                 "polls": store.count_polls(),
                 "errors": store.count_errors(),
                 "predictions": store.count_predictions(),
+                "evaluations": store.count_evaluations(),
             },
             "latest_poll": snapshot["poll_id"] if snapshot else None,
             "stations_in_latest": len(rows) if rows else 0,

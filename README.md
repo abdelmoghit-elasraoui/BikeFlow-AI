@@ -287,6 +287,8 @@ uv run bikeflow rolling-eval --targets data/processed/v3 \
 uv run bikeflow warning-eval --models data/models --version v5 --data-dir data \
   --start 2026-11-04 --end 2026-12-01 --horizon 30 --sample-minutes 10 \
   --weather-cache data/raw/weather_ext --out reports/session-8/warning_eval_30min.json
+uv run bikeflow warning-lead-eval --models data/models --version v5 --data-dir data \
+  --start 2026-11-10 --end 2026-11-12 --horizon 30 --lead-times 30 60 120
 
 # Withheld-station (brand-new station) evaluation:
 uv run bikeflow cold-start-eval --targets data/processed/v3 --holdout-fraction 0.15 \

@@ -45,7 +45,8 @@ Implemented in `src/bikeflow/auth.py` and wired into `src/bikeflow/api.py`:
 - **Fallback/reliability**: corrupt/missing model artifacts are treated as
   baseline fallback; inference exceptions or non-finite outputs fall back to
   the historical offset table and set `model_fallback: true`; missing or
-  corrupt snapshots return explicit 503 responses.
+  corrupt live weather archives degrade to NaN features instead of HTTP 500;
+  missing or corrupt snapshots return explicit 503 responses.
 
 Configuration and host runbook: `ops/ubuntu-host.md` ("Sprint 3 API security").
 
@@ -116,9 +117,81 @@ Configuration and host runbook: `ops/ubuntu-host.md` ("Sprint 3 API security").
   records; inventory/snapshot warning metrics are separate and never used as
   trip flow ground truth.
 
-[SPRINT3_WARNING]
+### Flow accuracy vs station-risk metrics (kept separate)
 
-[SPRINT3_LEAD]
+Arrival/departure accuracy is measured only against subsequently released trip
+records (trip archives), never against net station inventory changes:
+
+- Deployed `v5` on the untouched 14-day test window (20 Oct–2 Nov 2026):
+  30-min MAE 0.8659 departures / 0.8615 arrivals vs baseline 0.8958/0.8974
+  (+3.34%/+4.00%); 60-min MAE 1.3892/1.3941 vs 1.4682/1.4763 (+5.39%/+5.57%).
+  Full tables: `reports/sprint2/REPORT.md`.
+- Rolling-origin branch screen (6 chronological folds, 30-min departures):
+  L1 base 0.8654 (+7.54%), Poisson decision model 0.8448 (+9.09%), tuned
+  no-holiday model 0.8410 (+10.10%). Full tables: `reports/session-8/REPORT.md`.
+- Warning/inventory metrics below use archived GBFS snapshots (empty/full
+  events and end-of-horizon station inventory) and are reported separately;
+  they answer what a dispatcher sees, not trip-flow MAE.
+
+### Warning-quality results (v5, November snapshots, 30-minute horizon)
+
+`warning-eval` on deployed `v5` over 4–30 November 2026 snapshots (1,269
+windows, 10-minute sampling, 2-minute end-snapshot matching tolerance):
+
+| Metric | Value |
+| --- | ---: |
+| Evaluable rows / total | 2,631,017 / 2,631,234 (217 unevaluable) |
+| Observed windows | 1,269 |
+| Event rate any / empty / full | 14.94% / 6.91% / 8.05% |
+| New event rate any / empty / full | 4.06% / 1.86% / 2.21% |
+| Already empty / full at issue | 5.57% / 6.42% |
+| Flagged rate (warning or critical) | 60.08% |
+| Critical rate | 11.09% |
+| Flag any precision / recall / F1 | 0.246 / 0.987 / 0.393 |
+| Critical precision / recall / F1 | 0.827 / 0.614 / 0.705 |
+| New any precision / recall / F1 | 0.066 / 0.980 / 0.124 |
+| Empty precision / recall / F1 | 0.114 / 0.993 / 0.205 |
+| Full precision / recall / F1 | 0.131 / 0.982 / 0.232 |
+| Mean p_empty vs observed empty rate | 0.0117 vs 0.0691 |
+| Mean p_full vs observed full rate | 0.0167 vs 0.0805 |
+
+Top-K per-window precision and lift (over base event rate):
+
+- priority vs any event: P@10 0.752 (lift 5.03), P@20 0.754, P@50 0.750
+- priority vs new events: P@10 0.106 (lift 2.61)
+- p_empty vs empty: P@10 0.700 (lift 10.13)
+- p_full vs full: P@10 0.782 (lift 9.72)
+- naive current-imbalance availability baseline vs any: P@10 0.914 (lift 6.12)
+
+Station inventory at horizon end (expected state from forecast vs closest GBFS
+snapshot within 2 minutes):
+
+- evaluable rows: 2,624,129; missing/out-of-tolerance rows marked unevaluable: 7,105 (0.27% of total)
+- inventory bikes MAE 0.8999, bias +0.0019
+- inventory docks MAE 0.8737, bias +0.0221
+
+Interpretation: `v5` flags ~60% of station-windows, giving very high recall
+(98.7%) for any failure but low precision (24.6%); the critical flag is more
+useful (82.7% precision, 61.4% recall for any event; for newly failing stations
+recall 98.0%, precision 6.6%). Probabilities are badly under-calibrated: mean
+p_empty 0.0117 vs 6.9% observed, mean p_full 0.0167 vs 8.0% observed — the
+median-vs-Poisson-mean bias identified in review. Ranking has real lift
+(priority ~5x, p_empty ~10x, p_full ~9.7x), but the naive current-imbalance
+baseline has higher top-K precision (91.4%) because persistent failures dominate
+; detecting *new* failures (4.1% of rows) is harder (priority lift 2.6x).
+Inventory MAE is ~0.9 bikes/docks with tiny bias, showing the flows give a
+reasonable expected state on average, but this does not capture tails/probability
+calibration. Sampling every 10 minutes misses shorter transients.
+
+**Lead-time sample** (10–11 Nov 2026, 30-min horizon, 10-minute sampling, issue snapshot moved back L minutes; 91–94 windows per lag):
+
+| Lead | Windows | Flagged rate | Any precision | Any recall | Critical precision | Critical recall | New-any recall | Top-K priority P@10 (lift) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 120 min | 91 | 59.0% | 0.248 | 0.891 | 0.605 | 0.365 | 0.818 | 0.618 (3.77×) |
+| 60 min | 93 | 59.0% | 0.260 | 0.939 | 0.697 | 0.442 | 0.888 | 0.670 (4.09×) |
+| 30 min | 94 | 59.1% | 0.267 | 0.965 | 0.770 | 0.505 | 0.935 | 0.738 (4.51×) |
+
+Warning recall decays gradually with lead time (96.5% at 30 min, 93.9% at 60 min, 89.1% at 120 min; new failures 93.5% → 88.8% → 81.8%) while flag rate stays ~59%; critical precision/recall also decay with lead. This is a sampled 2-day check; the full November run is much larger and uses the same target-window definition. Sampling every 10 minutes and evaluating issue snapshots at L minutes earlier are documented limitations; missing intermediate outcomes are marked unevaluable rather than false negatives.
 
 ## 4. Sprint 1–3 compliance audit against `PLAN.md`
 
@@ -161,3 +234,35 @@ Known honest gaps/notes:
 - Rate limits are per-process (single uvicorn worker); multi-worker deployment
   would need a shared limiter.
 - Events feed covers sports only; warning calibration remains low for `v5`.
+
+
+## 5. Verification and test evidence
+
+- Local test suite: **99 passed, 7 skipped** with
+  `pytest -q -W ignore::DeprecationWarning`; the seven skips are the
+  Postgres-parametrized store tests when `BIKEFLOW_TEST_DATABASE_URL` is unset
+  (Docker Postgres was not running during the final local run). SQLite store
+  tests, including legacy-table migration, pass.
+- Lint/format: `ruff check src tests` and `ruff format --check src tests` pass.
+- PostgreSQL schema check: `Store.init_schema()` plus the new
+  `expected_bikes`/`expected_docks`/`state` and `evaluations` paths were run
+  against a temporary PostgreSQL database on the VPS host (created under the
+  postgres superuser, owned by `bikeflow`, then dropped); result
+  `POSTGRES_SCHEMA_OK postgres 3.0 critical`, idempotent second
+  `init_schema()` included.
+- Dashboard: `cd dashboard && npm run build` succeeds (Vite production bundle).
+- Security tests (`tests/test_security.py`): password-hash round trip and
+  plaintext rejection, JWT signature/tamper/expiry/role claims, fail-closed
+  configuration and users-file permission check, login/roles/protected routes
+  (401/403/200), rate limits and headers, input-validation 422s, inference
+  fallback, missing/corrupt snapshot 503s, closed/new/removed station and
+  capacity-change behaviour, missing live-weather archive handling.
+- Robustness tests (`tests/test_sprint3.py`): station-information and status
+  validation, stale feed/station exclusion, duplicate poll idempotency, weather
+  payload schema/range validation, HTTP retry for weather and GBFS, DST
+  calendar transitions, label-free feature build/no weather look-ahead, and
+  quantity/risk bounds.
+- Warning tests (`tests/test_improvements.py`): thresholds/outcomes, existing vs
+  new failure metrics, unevaluable missing outcomes, 2-minute inventory
+  snapshot matching tolerance and inventory MAE, lead-time evaluation.
+- Exact commands: `reports/sprint3/VERIFICATION.txt`.

@@ -238,6 +238,13 @@ def test_rate_limit_and_security_headers(tiny_dataset, tmp_path):
     assert third.status_code == 429
     assert third.headers["retry-after"]
     assert "Rate limit" in third.json()["detail"]
+    # The login endpoint has its own stricter bucket.
+    login_statuses = [
+        client.post("/auth/token", json={"username": "a", "password": "b"}).status_code
+        for _ in range(3)
+    ]
+    assert all(code in (401, 503) for code in login_statuses[:2])
+    assert login_statuses[2] == 429
 
 
 def test_input_validation_on_endpoints(tiny_dataset, tmp_path):
@@ -356,6 +363,12 @@ def test_closed_station_capacity_change_and_station_removal(tiny_dataset, tmp_pa
     assert client.get("/stations?eligible_only=false").json()["count"] == 2
     queue = client.get("/queue?horizon=30&limit=10").json()
     assert [row["station_id"] for row in queue["queue"]] == ["brand-new"]
+    closed_forecast = client.get("/forecasts/closed?horizon=30").json()
+    assert closed_forecast["recommendation"] == "unavailable"
+    assert closed_forecast["state"] == "unavailable"
+    assert closed_forecast["suggested_bikes"] == 0
+    closed_detail = client.get("/stations/closed").json()
+    assert closed_detail["forecasts"]["30"]["suggested_bikes"] == 0
     detail = client.get("/stations/brand-new").json()
     assert detail["station"]["capacity"] == 30
     # A newer snapshot with changed capacity/removed station is reflected.
@@ -372,3 +385,26 @@ def test_closed_station_capacity_change_and_station_removal(tiny_dataset, tmp_pa
     assert "closed" not in {
         row["station_id"] for row in client.get("/map?horizon=30").json()["stations"]
     }
+
+
+def test_missing_live_weather_archive_does_not_500(tiny_dataset, tiny_weather, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from bikeflow.api import create_app
+    from bikeflow.model import run_training
+
+    run_training(
+        tiny_dataset,
+        tmp_path / "models",
+        "vnoweather",
+        months=("tiny",),
+        trees=20,
+        weather=True,
+        weather_cache=tiny_weather,
+    )
+    data_dir = tmp_path / "data"
+    _write_snapshot(data_dir, "poll1", [_station()], pd.Timestamp.now(tz="UTC"))
+    client = TestClient(create_app(tmp_path / "models" / "vnoweather", data_dir))
+    response = client.get("/forecasts/a?horizon=30")
+    assert response.status_code == 200, response.text
+    assert response.json()["forecast_departures"] >= 0

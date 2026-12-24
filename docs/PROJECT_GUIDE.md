@@ -1076,3 +1076,8 @@ Full numbers and limitations: `reports/session-8/REPORT.md`. Tests: 77 passed,
   `state`, with legacy SQLite/PostgreSQL migration.
 - **Compliance audit**: every Sprint 1–3 `PLAN.md` requirement is mapped to
   code/tests in `reports/sprint3/REPORT.md` §4.
+- **Causal limitation**: staff rebalancing and demand constrained by empty/full
+  stations (departures cannot occur from an empty station) affect observed
+  flows and failure events. Public data cannot identify latent demand or prove
+  a causal benefit of dispatch recommendations; warning metrics measure
+  predictive skill/association only.
