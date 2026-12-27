@@ -1,0 +1,307 @@
+{
+  "generated_at": "2026-12-27T20:59:57.140382+00:00",
+  "candidate": "v6",
+  "active": "v5",
+  "window": {
+    "start": "2026-11-18",
+    "end": "2026-12-02"
+  },
+  "criteria": {
+    "min_improvement_pct": 0.0,
+    "max_regression_pct": 0.5,
+    "max_busy_regression_pct": 2.0
+  },
+  "mean_improvement_pct": -0.34897260665675944,
+  "worst_slice_improvement_pct": -0.916784331395789,
+  "worst_busy50_improvement_pct": -2.851847702796683,
+  "checks": {
+    "valid_outputs": true,
+    "rows_present": true,
+    "overall_improvement": false,
+    "no_slice_regression": false,
+    "no_busy_regression": false
+  },
+  "accepted": false,
+  "slices": [
+    {
+      "horizon_min": 30,
+      "flow": "departures",
+      "candidate_mae": 0.7335472208338994,
+      "active_mae": 0.7326127867494464,
+      "improvement_pct": -0.1275481538616137,
+      "candidate_busy50_mae": 3.0266901831253934,
+      "active_busy50_mae": 3.0282987257524927,
+      "busy50_improvement_pct": 0.053117039393120166,
+      "nonfinite": false,
+      "rows": 1392768,
+      "candidate_decision_mae": 0.7641129225078027,
+      "active_decision_mae": 0.7326127867494464
+    },
+    {
+      "horizon_min": 30,
+      "flow": "arrivals",
+      "candidate_mae": 0.7299481154779073,
+      "active_mae": 0.7301519726483178,
+      "improvement_pct": 0.027919827384850753,
+      "candidate_busy50_mae": 3.040597667914028,
+      "active_busy50_mae": 3.073442436183625,
+      "busy50_improvement_pct": 1.0686638501152774,
+      "nonfinite": false,
+      "rows": 1392768,
+      "candidate_decision_mae": 0.7588028249066423,
+      "active_decision_mae": 0.7301519726483178
+    },
+    {
+      "horizon_min": 60,
+      "flow": "departures",
+      "candidate_mae": 1.252118434241982,
+      "active_mae": 1.2407434923116558,
+      "improvement_pct": -0.916784331395789,
+      "candidate_busy50_mae": 5.296225080782313,
+      "active_busy50_mae": 5.149372810575479,
+      "busy50_improvement_pct": -2.851847702796683,
+      "nonfinite": false,
+      "rows": 696384,
+      "candidate_decision_mae": 1.2557868989235819,
+      "active_decision_mae": 1.2407434923116558
+    },
+    {
+      "horizon_min": 60,
+      "flow": "arrivals",
+      "candidate_mae": 1.2562375241357877,
+      "active_mae": 1.2514884038645813,
+      "improvement_pct": -0.37947776875448586,
+      "candidate_busy50_mae": 5.393013587516107,
+      "active_busy50_mae": 5.339900643459516,
+      "busy50_improvement_pct": -0.9946429269549273,
+      "nonfinite": false,
+      "rows": 696384,
+      "candidate_decision_mae": 1.251686072279983,
+      "active_decision_mae": 1.2514884038645813
+    }
+  ],
+  "decision_slices": [
+    {
+      "horizon_min": 30,
+      "flow": "departures",
+      "candidate_mae": 0.7641129225078027,
+      "active_mae": 0.7326127867494464,
+      "improvement_pct": -4.299697784162394,
+      "candidate_bias": 0.08520293711471795,
+      "active_bias": -0.09320889522288552,
+      "candidate_model": "poisson",
+      "active_model": "l1",
+      "rows": 1392768
+    },
+    {
+      "horizon_min": 30,
+      "flow": "arrivals",
+      "candidate_mae": 0.7588028249066423,
+      "active_mae": 0.7301519726483178,
+      "improvement_pct": -3.923957385803625,
+      "candidate_bias": 0.08121348085840407,
+      "active_bias": -0.10178727886505527,
+      "candidate_model": "poisson",
+      "active_model": "l1",
+      "rows": 1392768
+    },
+    {
+      "horizon_min": 60,
+      "flow": "departures",
+      "candidate_mae": 1.2557868989235819,
+      "active_mae": 1.2407434923116558,
+      "improvement_pct": -1.2124509783966995,
+      "candidate_bias": 0.17739082400498918,
+      "active_bias": -0.011041035171054106,
+      "candidate_model": "poisson",
+      "active_model": "l1",
+      "rows": 696384
+    },
+    {
+      "horizon_min": 60,
+      "flow": "arrivals",
+      "candidate_mae": 1.251686072279983,
+      "active_mae": 1.2514884038645813,
+      "improvement_pct": -0.015794666158415814,
+      "candidate_bias": 0.16999632854005917,
+      "active_bias": -0.049860315659012916,
+      "candidate_model": "poisson",
+      "active_model": "l1",
+      "rows": 696384
+    }
+  ],
+  "candidate_metrics": {
+    "version": "v6",
+    "start": "2026-11-18 00:00:00+00:00",
+    "end": "2026-12-02 00:00:00+00:00",
+    "horizons": {
+      "30min": {
+        "flows": {
+          "departures": {
+            "rows": 1392768,
+            "mae": 0.7335472208338994,
+            "busy50_mae": 3.0266901831253934,
+            "bias": -0.0689882296560794,
+            "nonfinite": false,
+            "model": "l1",
+            "decision": {
+              "rows": 1392768,
+              "mae": 0.7641129225078027,
+              "busy50_mae": 2.8033879185537645,
+              "bias": 0.08520293711471795,
+              "nonfinite": false,
+              "model": "poisson",
+              "calibration_scale": 1.0,
+              "raw_mae": 0.7641129225078027,
+              "raw_bias": 0.08520293711471795
+            }
+          },
+          "arrivals": {
+            "rows": 1392768,
+            "mae": 0.7299481154779073,
+            "busy50_mae": 3.040597667914028,
+            "bias": -0.07255541536546223,
+            "nonfinite": false,
+            "model": "l1",
+            "decision": {
+              "rows": 1392768,
+              "mae": 0.7588028249066423,
+              "busy50_mae": 2.795668138923987,
+              "bias": 0.08121348085840407,
+              "nonfinite": false,
+              "model": "poisson",
+              "calibration_scale": 1.0,
+              "raw_mae": 0.7588028249066423,
+              "raw_bias": 0.08121348085840407
+            }
+          }
+        }
+      },
+      "60min": {
+        "flows": {
+          "departures": {
+            "rows": 696384,
+            "mae": 1.252118434241982,
+            "busy50_mae": 5.296225080782313,
+            "bias": 0.033639036848589696,
+            "nonfinite": false,
+            "model": "l1",
+            "decision": {
+              "rows": 696384,
+              "mae": 1.2557868989235819,
+              "busy50_mae": 4.861501380219808,
+              "bias": 0.17739082400498918,
+              "nonfinite": false,
+              "model": "poisson",
+              "calibration_scale": 1.0,
+              "raw_mae": 1.2557868989235819,
+              "raw_bias": 0.17739082400498918
+            }
+          },
+          "arrivals": {
+            "rows": 696384,
+            "mae": 1.2562375241357877,
+            "busy50_mae": 5.393013587516107,
+            "bias": 0.024443408614055542,
+            "nonfinite": false,
+            "model": "l1",
+            "decision": {
+              "rows": 696384,
+              "mae": 1.251686072279983,
+              "busy50_mae": 4.902982860278049,
+              "bias": 0.16999632854005917,
+              "nonfinite": false,
+              "model": "poisson",
+              "calibration_scale": 1.0,
+              "raw_mae": 1.251686072279983,
+              "raw_bias": 0.16999632854005917
+            }
+          }
+        }
+      }
+    }
+  },
+  "active_metrics": {
+    "version": "v5",
+    "start": "2026-11-18 00:00:00+00:00",
+    "end": "2026-12-02 00:00:00+00:00",
+    "horizons": {
+      "30min": {
+        "flows": {
+          "departures": {
+            "rows": 1392768,
+            "mae": 0.7326127867494464,
+            "busy50_mae": 3.0282987257524927,
+            "bias": -0.09320889522288552,
+            "nonfinite": false,
+            "model": "l1",
+            "decision": {
+              "rows": 1392768,
+              "mae": 0.7326127867494464,
+              "busy50_mae": 3.0282987257524927,
+              "bias": -0.09320889522288552,
+              "nonfinite": false,
+              "model": "l1",
+              "calibration_scale": 1.0
+            }
+          },
+          "arrivals": {
+            "rows": 1392768,
+            "mae": 0.7301519726483178,
+            "busy50_mae": 3.073442436183625,
+            "bias": -0.10178727886505527,
+            "nonfinite": false,
+            "model": "l1",
+            "decision": {
+              "rows": 1392768,
+              "mae": 0.7301519726483178,
+              "busy50_mae": 3.073442436183625,
+              "bias": -0.10178727886505527,
+              "nonfinite": false,
+              "model": "l1",
+              "calibration_scale": 1.0
+            }
+          }
+        }
+      },
+      "60min": {
+        "flows": {
+          "departures": {
+            "rows": 696384,
+            "mae": 1.2407434923116558,
+            "busy50_mae": 5.149372810575479,
+            "bias": -0.011041035171054106,
+            "nonfinite": false,
+            "model": "l1",
+            "decision": {
+              "rows": 696384,
+              "mae": 1.2407434923116558,
+              "busy50_mae": 5.149372810575479,
+              "bias": -0.011041035171054106,
+              "nonfinite": false,
+              "model": "l1",
+              "calibration_scale": 1.0
+            }
+          },
+          "arrivals": {
+            "rows": 696384,
+            "mae": 1.2514884038645813,
+            "busy50_mae": 5.339900643459516,
+            "bias": -0.049860315659012916,
+            "nonfinite": false,
+            "model": "l1",
+            "decision": {
+              "rows": 696384,
+              "mae": 1.2514884038645813,
+              "busy50_mae": 5.339900643459516,
+              "bias": -0.049860315659012916,
+              "nonfinite": false,
+              "model": "l1",
+              "calibration_scale": 1.0
+            }
+          }
+        }
+      }
+    }
+  }
+}

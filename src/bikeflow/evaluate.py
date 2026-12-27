@@ -22,10 +22,12 @@ import pandas as pd
 from .features import build as features_build
 from .features import feature_columns, station_context
 from .model import (
+    _iteration_logger,
     baseline_means_for_test,
     calibration_weight,
     encode_stations,
     fit_busy_thresholds,
+    fit_poisson_scale,
     fit_shrinkage,
     fit_shrinkage_bins,
     load_targets,
@@ -36,6 +38,20 @@ from .model import (
 )
 from .progress import log
 from .weather import load as load_weather
+
+
+def _load_targets_until(out_dir, horizon, cutoff):
+    """Load only target rows before ``cutoff`` to keep rolling folds laptop-sized."""
+    import pyarrow.dataset as ds
+
+    dataset = ds.dataset(Path(out_dir) / f"targets_{horizon}min", format="parquet")
+    table = dataset.to_table(
+        columns=["station_id", "window_start_utc", "departures", "arrivals"],
+        filter=ds.field("window_start_utc") < pd.Timestamp(cutoff).to_pydatetime(),
+    )
+    frame = table.to_pandas()
+    frame["station_id"] = frame.station_id.astype("string")
+    return frame.reset_index(drop=True)
 
 
 def rolling_origin_folds(
@@ -119,7 +135,17 @@ def _compute_metrics(
 
 
 def _train_poisson_fold(
-    frame, horizon, flow, val_start, test_start, test_end, params, features, base_mean
+    frame,
+    horizon,
+    flow,
+    val_start,
+    test_start,
+    test_end,
+    params,
+    features,
+    base_mean,
+    early_stopping=50,
+    stage="Poisson",
 ):
     """Lightweight Poisson fold trainer; mirrors model.train_poisson_model."""
     import lightgbm as lgb
@@ -153,10 +179,18 @@ def _train_poisson_fold(
         train_set,
         num_boost_round=int(params.get("n_estimators", 600)),
         valid_sets=[val_set],
-        callbacks=[lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)],
+        callbacks=[
+            lgb.early_stopping(early_stopping, verbose=False),
+            lgb.log_evaluation(0),
+            _iteration_logger(stage),
+        ],
     )
-    pred = poisson_predict(booster, frame.loc[test_mask], features, base_mean[test_mask])
-    return pred, test_mask
+    val_pred = poisson_predict(booster, frame.loc[val_mask], features, base_mean[val_mask])
+    truth_val = frame.loc[val_mask, flow].to_numpy(np.float64)
+    scale = fit_poisson_scale(val_pred, truth_val)
+    raw_pred = poisson_predict(booster, frame.loc[test_mask], features, base_mean[test_mask])
+    pred = raw_pred * scale
+    return pred, raw_pred, scale
 
 
 def rolling_evaluate(
@@ -196,6 +230,7 @@ def rolling_evaluate(
         variant.setdefault("poisson", False)
         variant.setdefault("offset_statistic", "median")
         variant.setdefault("trees", 300)
+        variant.setdefault("early_stopping", 50)
     all_groups = []
     for variant in variants:
         for group in variant["feature_groups"]:
@@ -231,6 +266,9 @@ def rolling_evaluate(
                     "shrinkage": v["shrinkage"],
                     "poisson": v["poisson"],
                     "offset_statistic": v["offset_statistic"],
+                    "trees": v["trees"],
+                    "early_stopping": v["early_stopping"],
+                    "params": v.get("params", {}),
                 },
                 "horizons": {},
             }
@@ -247,8 +285,9 @@ def rolling_evaluate(
     )
     report["folds"] = fold_definition
     for horizon in horizons:
-        full_frame = load_targets(targets_dir, horizon)
+        full_frame = None
         if station_fraction < 1.0:
+            full_frame = load_targets(targets_dir, horizon)
             stations = np.array(sorted(full_frame.station_id.unique()))
             rng = np.random.default_rng(42)
             chosen = set(
@@ -269,12 +308,17 @@ def rolling_evaluate(
             test_end_ts = pd.Timestamp(fold["test_end"]).to_datetime64()
             val_ts = pd.Timestamp(fold["val_start"]).to_datetime64()
             test_start_ts = pd.Timestamp(fold["test_start"]).to_datetime64()
-            mask = utc_naive(full_frame.window_start_utc) < test_end_ts
-            fold_frame = full_frame.loc[mask].reset_index(drop=True)
+            if full_frame is None:
+                fold_frame = _load_targets_until(targets_dir, horizon, fold["test_end"])
+                rows_loaded = len(fold_frame)
+            else:
+                mask = utc_naive(full_frame.window_start_utc) < test_end_ts
+                fold_frame = full_frame.loc[mask].reset_index(drop=True)
+                rows_loaded = int(mask.sum())
             train_mask = utc_naive(fold_frame.window_start_utc) < val_ts
             log(
                 f"Rolling {horizon}min fold {fold['fold']}: "
-                f"{int(mask.sum()):,} rows through {fold['test_end']}, "
+                f"{rows_loaded:,} rows through {fold['test_end']}, "
                 f"{int(train_mask.sum()):,} train rows"
             )
             mapping, unknown = encode_stations(
@@ -360,7 +404,15 @@ def rolling_evaluate(
                         ],
                         eval_metric="l1",
                         categorical_feature=["station_code"],
-                        callbacks=[lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)],
+                        callbacks=[
+                            lgb.early_stopping(
+                                int(variant.get("early_stopping", 50)), verbose=False
+                            ),
+                            lgb.log_evaluation(0),
+                            _iteration_logger(
+                                f"Rolling {name} {horizon}min {flow} fold {fold['fold']}"
+                            ),
+                        ],
                     )
                     residual = booster.predict(fold_frame.loc[val_mask, features])
                     truth_val = fold_frame.loc[val_mask, flow].to_numpy(np.float64)
@@ -444,7 +496,7 @@ def rolling_evaluate(
                                 statistic="mean",
                             )
                             offset_cache[mean_key] = poisson_base
-                        poisson_pred, _ = _train_poisson_fold(
+                        poisson_pred, poisson_raw, poisson_scale = _train_poisson_fold(
                             fold_frame,
                             horizon,
                             flow,
@@ -454,6 +506,8 @@ def rolling_evaluate(
                             params,
                             features,
                             poisson_base,
+                            early_stopping=int(variant.get("early_stopping", 50)),
+                            stage=f"Poisson {name} {horizon}min {flow} fold {fold['fold']}",
                         )
                         metrics.update(
                             _compute_metrics(
@@ -466,6 +520,18 @@ def rolling_evaluate(
                                 quiet_ids=quiet_ids,
                             )
                         )
+                        raw_metrics = _compute_metrics(
+                            base_pred,
+                            poisson_raw,
+                            truth,
+                            station_ids,
+                            busy_ids,
+                            prefix="poisson_raw_",
+                            quiet_ids=quiet_ids,
+                        )
+                        metrics["poisson_raw_mae"] = raw_metrics["poisson_raw_mae"]
+                        metrics["poisson_raw_bias"] = raw_metrics["poisson_raw_bias"]
+                        metrics["poisson_calibration_scale"] = poisson_scale
                     metrics["test_rows"] = int(test_mask.sum())
                     metrics["best_iteration"] = int(
                         booster.best_iteration_ or params["n_estimators"]
@@ -508,6 +574,9 @@ def rolling_evaluate(
                         "poisson_mae_baseline",
                         "poisson_improvement_pct",
                         "poisson_bias",
+                        "poisson_raw_mae",
+                        "poisson_raw_bias",
+                        "poisson_calibration_scale",
                     ):
                         values = [
                             row.get(metric_name) for row in rows if row.get(metric_name) is not None
@@ -524,7 +593,8 @@ def rolling_evaluate(
                     summary["folds"] = len(rows)
                     summary["wins"] = int(sum(value > 0 for value in improvements))
                     flow_report["summary"] = summary
-        del full_frame
+        if full_frame is not None:
+            del full_frame
     if out_path is not None:
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)

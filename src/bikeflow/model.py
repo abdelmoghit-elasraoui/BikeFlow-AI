@@ -36,6 +36,26 @@ TEST_DAYS = 14
 PROGRESS_EVERY = 1_000_000
 
 
+def _iteration_logger(stage, every=50):
+    """LightGBM callback that reports progress in the project log format."""
+
+    def callback(env):
+        iteration = env.iteration + 1
+        if iteration == 1 or iteration % every == 0:
+            detail = ""
+            results = getattr(env, "evaluation_result_list", None)
+            if results:
+                try:
+                    detail = " | " + ", ".join(
+                        f"{item[1]}={item[2]:.4f}" for item in results if len(item) >= 3
+                    )
+                except (TypeError, ValueError, IndexError):
+                    detail = ""
+            log(f"{stage}: iteration {iteration}{detail}")
+
+    return callback
+
+
 def load_targets(out_dir, horizon):
     path = Path(out_dir) / f"targets_{horizon}min"
     frame = pd.read_parquet(
@@ -195,7 +215,9 @@ def fit_busy_thresholds(base_train, quantiles=(0.25, 0.5, 0.75)):
     return [float(np.quantile(base_train, q)) for q in quantiles]
 
 
-def train_one(horizon, flow, frame, val_start, test_start, params, base, features):
+def train_one(
+    horizon, flow, frame, val_start, test_start, params, base, features, early_stopping=50
+):
     """Fit one pooled model on the residual around the per-key mean.
 
     The 13-month build holds ~38M rows; three full-frame copies (train, val,
@@ -225,7 +247,11 @@ def train_one(horizon, flow, frame, val_start, test_start, params, base, feature
         ],
         eval_metric="l1",
         categorical_feature=["station_code"],
-        callbacks=[lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)],
+        callbacks=[
+            lgb.early_stopping(early_stopping, verbose=False),
+            lgb.log_evaluation(0),
+            _iteration_logger(f"Model {horizon}min {flow}"),
+        ],
     )
     log(f"Model {horizon}min {flow}: best_iteration {booster.best_iteration_}")
     test = frame.loc[test_mask, ["station_id", *features, flow]].copy()
@@ -270,16 +296,40 @@ def mae(predictions, truth):
     )
 
 
-def poisson_predict(booster, features_frame, feature_names, base):
-    """Poisson mean prediction: base offset times exp(raw tree output).
+def fit_poisson_scale(validation_predictions, validation_truth):
+    """Validation-only multiplicative correction for the Poisson mean rate.
+
+    The model is trained on the mean-rate objective, but log-link boosting and
+    finite validation windows can still leave a small level bias. Fit one
+    scalar on the validation rows only so the mean prediction is unbiased;
+    never fit this on test rows.
+    """
+    pred = np.asarray(validation_predictions, dtype=np.float64)
+    truth = np.asarray(validation_truth, dtype=np.float64)
+    finite = np.isfinite(pred) & np.isfinite(truth)
+    pred = pred[finite]
+    truth = truth[finite]
+    if pred.size == 0:
+        return 1.0
+    mean_pred = float(pred.mean())
+    mean_truth = float(truth.mean())
+    if not np.isfinite(mean_pred) or mean_pred <= 0 or not np.isfinite(mean_truth):
+        return 1.0
+    return float(np.clip(mean_truth / mean_pred, 0.5, 2.0))
+
+
+def poisson_predict(booster, features_frame, feature_names, base, scale=1.0):
+    """Poisson mean prediction: scale times base offset times exp(raw trees).
 
     LightGBM's Poisson objective works on the log link. We pass the per-key
     offset as ``init_score`` so trees model the multiplicative correction on
     top of the historical level; ``raw_score=True`` returns the tree part, not
-    the transformed mean, so the offset is applied explicitly here.
+    the transformed mean, so the offset is applied explicitly here. ``scale``
+    is the validation-fitted level correction.
     """
     raw = booster.predict(features_frame[feature_names], raw_score=True)
-    return np.asarray(base, dtype=np.float64) * np.exp(raw)
+    prediction = np.asarray(base, dtype=np.float64) * np.exp(raw)
+    return float(scale) * prediction
 
 
 def train_poisson_model(
@@ -293,8 +343,9 @@ def train_poisson_model(
     version_dir,
     test,
     truth,
+    early_stopping=50,
 ):
-    """Fit the Poisson-mean booster for scoring; returns its test MAE."""
+    """Fit the Poisson-mean booster for scoring with validation calibration."""
     val_ts = pd.Timestamp(val_start).to_datetime64()
     test_ts = pd.Timestamp(test_start).to_datetime64()
     windows = utc_naive(frame.window_start_utc)
@@ -330,14 +381,40 @@ def train_poisson_model(
         train_set,
         num_boost_round=int(params.get("n_estimators", 600)),
         valid_sets=[val_set],
-        callbacks=[lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)],
+        callbacks=[
+            lgb.early_stopping(early_stopping, verbose=False),
+            lgb.log_evaluation(0),
+            _iteration_logger(f"Poisson {horizon}min {flow}"),
+        ],
+    )
+    val_base = base_mean[val_mask]
+    val_pred_raw = poisson_predict(booster, frame.loc[val_mask], feature_names, val_base, scale=1.0)
+    val_truth = frame.loc[val_mask, flow].to_numpy(np.float64)
+    scale = fit_poisson_scale(val_pred_raw, val_truth)
+    val_mae_raw = mae(val_pred_raw, val_truth)
+    val_mae_calibrated = mae(val_pred_raw * scale, val_truth)
+    log(
+        f"Poisson {horizon}min {flow}: validation scale {scale:.4f}, "
+        f"validation MAE {val_mae_raw:.4f} -> {val_mae_calibrated:.4f}"
     )
     test_base = base_mean[(windows >= test_ts)]
-    pred = poisson_predict(booster, test, feature_names, test_base)
+    pred_raw = poisson_predict(booster, test, feature_names, test_base, scale=1.0)
+    pred = pred_raw * scale
     poisson_mae = mae(pred, truth)
-    log(f"Poisson {horizon}min {flow}: test MAE {poisson_mae:.3f}")
+    raw_mae = mae(pred_raw, truth)
+    log(
+        f"Poisson {horizon}min {flow}: test MAE raw {raw_mae:.4f}, "
+        f"calibrated {poisson_mae:.4f} (scale {scale:.4f})"
+    )
     booster.save_model(str(Path(version_dir) / f"{horizon}min_{flow}_poisson.txt"))
-    return poisson_mae
+    return {
+        "mae": poisson_mae,
+        "raw_mae": raw_mae,
+        "scale": scale,
+        "validation_mae_raw": val_mae_raw,
+        "validation_mae_calibrated": val_mae_calibrated,
+        "best_iteration": int(booster.best_iteration or 0),
+    }
 
 
 def run_training(
@@ -357,13 +434,17 @@ def run_training(
     area_path=None,
     events_path=None,
     extra_params=None,
+    val_days=VAL_DAYS,
+    test_days=TEST_DAYS,
+    early_stopping=50,
 ):
     """Train 4 models, compare against baseline v0, write artifacts + metrics.
 
     ``shrinkage`` selects validation-fitted calibration: global (one weight),
     hour (one per local hour) or busy (one per baseline-flow quartile).
     ``poisson`` also trains a Poisson-objective mean model per horizon/flow for
-    the scoring layer while the L1 models remain the MAE reference.
+    the scoring layer while the L1 models remain the MAE reference. Poisson
+    outputs get a validation-only mean-ratio calibration stored in metadata.
     """
     if shrinkage not in ("global", "hour", "busy"):
         raise ValueError(f"Unknown shrinkage mode {shrinkage!r}")
@@ -388,7 +469,8 @@ def run_training(
     feature_groups = tuple(feature_groups)
     log(
         f"Training run starting: version {version}, months {months}, "
-        f"groups {list(feature_groups)}, trees {trees}"
+        f"groups {list(feature_groups)}, trees {trees}, val_days {val_days}, "
+        f"test_days {test_days}, early_stopping {early_stopping}"
     )
     weather_digest = None
     station_context_meta = None
@@ -426,8 +508,9 @@ def run_training(
     station_mapping = {}
     unknown_code = 0
     for horizon in HORIZONS:
+        log(f"Model {horizon}min: loading targets from {out_dir}")
         frame = load_targets(out_dir, horizon)
-        log(f"Model {horizon}min: dataset hash update")
+        log(f"Model {horizon}min: loaded {len(frame):,} rows; dataset hash update")
         # Per column: hashing the 4-column frame at once built a ~1GB copy of
         # the 13-month table just to fingerprint it.
         for column in ("station_id", "window_start_utc", "departures", "arrivals"):
@@ -435,8 +518,8 @@ def run_training(
                 pd.util.hash_pandas_object(frame[column], index=False).values.tobytes()
             )
         last = frame.window_start_utc.max()
-        test_start = (last - timedelta(days=TEST_DAYS - 1)).date().isoformat()
-        val_start = (pd.Timestamp(test_start) - timedelta(days=VAL_DAYS)).date().isoformat()
+        test_start = (last - timedelta(days=test_days - 1)).date().isoformat()
+        val_start = (pd.Timestamp(test_start) - timedelta(days=val_days)).date().isoformat()
         log(f"Model {horizon}min: val_start {val_start}, test_start {test_start}")
         baselines, _ = baseline_means_for_test(frame, horizon, test_start)
         train_mask = utc_naive(frame.window_start_utc) < pd.Timestamp(val_start).to_datetime64()
@@ -489,6 +572,10 @@ def run_training(
                         else:
                             values.append(round(float(value), 4) if pd.notna(value) else None)
                     station_context_meta[str(int(row.station_code))] = values
+        log(
+            f"Model {horizon}min: building features for {len(frame):,} rows "
+            f"({len(feature_groups)} groups)"
+        )
         frame = features_build(
             frame,
             feature_groups,
@@ -498,7 +585,7 @@ def run_training(
         )
         feature_names = features_columns(feature_groups)
         del weather_frame
-        log(f"Model {horizon}min: {len(feature_names)} features")
+        log(f"Model {horizon}min: {len(feature_names)} features built")
         horizon_metrics = {"val_start": val_start, "test_start": test_start, "flows": {}}
         for flow in FLOWS:
             log(f"Model {horizon}min {flow}: training")
@@ -510,7 +597,15 @@ def run_training(
             )
             np.save(version_dir / f"{horizon}min_{flow}_base.npy", key_means)
             booster, test = train_one(
-                horizon, flow, frame, val_start, test_start, params, base, feature_names
+                horizon,
+                flow,
+                frame,
+                val_start,
+                test_start,
+                params,
+                base,
+                feature_names,
+                early_stopping=early_stopping,
             )
             # Shrinkage is fitted on validation, never on test: the shipped
             # forecast is base + lambda * correction, and lambda = 0 is the
@@ -580,9 +675,9 @@ def run_training(
             truth = test[flow].values
             model_mae = mae(model_pred, truth)
             base_mae = mae(base_pred, truth)
-            poisson_mae = None
+            poisson_result = None
             if poisson:
-                poisson_mae = train_poisson_model(
+                poisson_result = train_poisson_model(
                     horizon,
                     flow,
                     frame,
@@ -593,6 +688,7 @@ def run_training(
                     version_dir,
                     test,
                     truth,
+                    early_stopping=early_stopping,
                 )
             busy_ids = (
                 frame.loc[
@@ -620,7 +716,15 @@ def run_training(
                 "station_categories": len(mapping),
                 "unknown_station_code": int(unknown),
                 "model_file": model_path.name,
-                **({"poisson_model_mae": poisson_mae} if poisson_mae is not None else {}),
+                **(
+                    {
+                        "poisson_model_mae": poisson_result["mae"],
+                        "poisson_raw_mae": poisson_result["raw_mae"],
+                        "poisson_calibration_scale": poisson_result["scale"],
+                    }
+                    if poisson_result is not None
+                    else {}
+                ),
             }
             if poisson:
                 decision_models[f"{horizon}min"] = decision_models.get(f"{horizon}min", {})
@@ -628,6 +732,12 @@ def run_training(
                     "objective": "poisson",
                     "model_file": f"{horizon}min_{flow}_poisson.txt",
                     "base_file": f"{horizon}min_{flow}_poisson_base.npy",
+                    "calibration": {
+                        "method": "validation_mean_ratio",
+                        "scale": poisson_result["scale"],
+                        "validation_mae_raw": poisson_result["validation_mae_raw"],
+                        "validation_mae_calibrated": poisson_result["validation_mae_calibrated"],
+                    },
                 }
         metrics["horizons"][f"{horizon}min"] = horizon_metrics
         # Free this horizon before the next load; keeping both frames alive
@@ -663,10 +773,11 @@ def run_training(
         ),
         "station_codes": station_mapping,
         "unknown_station_code": int(unknown_code),
-        "base_offset": "per (station, weekday, slot) train mean, additive",
+        "base_offset": f"per (station, weekday, slot) train {offset_statistic}, additive",
         "params": params,
-        "val_days": VAL_DAYS,
-        "test_days": TEST_DAYS,
+        "val_days": int(val_days),
+        "test_days": int(test_days),
+        "early_stopping": int(early_stopping),
     }
     (version_dir / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     (version_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")

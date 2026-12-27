@@ -1,0 +1,338 @@
+{
+  "generated_at": "2026-12-27T23:42:06.320437+00:00",
+  "criteria": {
+    "max_precision_regression_pct": 2.0,
+    "max_recall_regression_pct": 2.0,
+    "max_inventory_regression_pct": 2.0,
+    "max_calibration_error_inflation_pct": 5.0
+  },
+  "checks": {
+    "any_precision": {
+      "ok": true,
+      "candidate": 0.25264218272464956,
+      "active": 0.25247643120644897,
+      "improvement_pct": 0.06565029353771677
+    },
+    "any_recall": {
+      "ok": true,
+      "candidate": 0.9851531291611185,
+      "active": 0.9842210386151797,
+      "improvement_pct": 0.09470337549888816
+    },
+    "critical_any_precision": {
+      "ok": true,
+      "candidate": 0.8217074668772484,
+      "active": 0.8230720549679053,
+      "improvement_pct": -0.1657920570162088
+    },
+    "critical_any_recall": {
+      "ok": true,
+      "candidate": 0.6235019973368842,
+      "active": 0.6061251664447403,
+      "improvement_pct": 2.8668717047451677
+    },
+    "new_any_precision": {
+      "ok": true,
+      "candidate": 0.07621779439635303,
+      "active": 0.0760349774559366,
+      "improvement_pct": 0.24043794912988925
+    },
+    "new_any_recall": {
+      "ok": true,
+      "candidate": 0.980883322346737,
+      "active": 0.978246539222149,
+      "improvement_pct": 0.26954177897574483
+    },
+    "inventory_bikes_mae": {
+      "ok": true,
+      "candidate": 0.9431366369128171,
+      "active": 0.9658110619074116,
+      "improvement_pct": 2.3477081479905637
+    },
+    "inventory_docks_mae": {
+      "ok": true,
+      "candidate": 0.9229925745808519,
+      "active": 0.9441882216699695,
+      "improvement_pct": 2.244854002905184
+    },
+    "calibration_p_empty": {
+      "ok": true,
+      "candidate_error": 0.046245055173044614,
+      "active_error": 0.05569469173670333,
+      "limit": 0.058479426323538496
+    },
+    "calibration_p_full": {
+      "ok": true,
+      "candidate_error": 0.058980812767613244,
+      "active_error": 0.06566664714561732,
+      "limit": 0.06894997950289819
+    }
+  },
+  "slices": [
+    {
+      "metric": "any_precision",
+      "candidate": 0.25264218272464956,
+      "active": 0.25247643120644897,
+      "improvement_pct": 0.06565029353771677,
+      "ok": true
+    },
+    {
+      "metric": "any_recall",
+      "candidate": 0.9851531291611185,
+      "active": 0.9842210386151797,
+      "improvement_pct": 0.09470337549888816,
+      "ok": true
+    },
+    {
+      "metric": "critical_any_precision",
+      "candidate": 0.8217074668772484,
+      "active": 0.8230720549679053,
+      "improvement_pct": -0.1657920570162088,
+      "ok": true
+    },
+    {
+      "metric": "critical_any_recall",
+      "candidate": 0.6235019973368842,
+      "active": 0.6061251664447403,
+      "improvement_pct": 2.8668717047451677,
+      "ok": true
+    },
+    {
+      "metric": "new_any_precision",
+      "candidate": 0.07621779439635303,
+      "active": 0.0760349774559366,
+      "improvement_pct": 0.24043794912988925,
+      "ok": true
+    },
+    {
+      "metric": "new_any_recall",
+      "candidate": 0.980883322346737,
+      "active": 0.978246539222149,
+      "improvement_pct": 0.26954177897574483,
+      "ok": true
+    },
+    {
+      "metric": "inventory_bikes_mae",
+      "candidate": 0.9431366369128171,
+      "active": 0.9658110619074116,
+      "improvement_pct": 2.3477081479905637,
+      "ok": true
+    },
+    {
+      "metric": "inventory_docks_mae",
+      "candidate": 0.9229925745808519,
+      "active": 0.9441882216699695,
+      "improvement_pct": 2.244854002905184,
+      "ok": true
+    }
+  ],
+  "accepted": true,
+  "candidate_metrics": {
+    "horizon_min": 30,
+    "rows": 98517,
+    "rows_total": 98530,
+    "unevaluable_rows": 13,
+    "windows": 47,
+    "event_rate_any": 0.1524609965792706,
+    "event_rate_empty": 0.06940934051991027,
+    "event_rate_full": 0.0832140645776871,
+    "event_rate_new_any": 0.04619507293157526,
+    "event_rate_new_empty": 0.021864246779743596,
+    "event_rate_new_full": 0.024381578813808785,
+    "issue_empty_rate": 0.05331059614076758,
+    "issue_full_rate": 0.0648822030715511,
+    "flagged_rate": 0.5945065318675965,
+    "critical_rate": 0.11568561771064892,
+    "mean_p_empty": 0.023164285346865654,
+    "mean_p_full": 0.024233251810073853,
+    "mean_risk_score": 0.10429565608501434,
+    "any_precision": 0.25264218272464956,
+    "any_recall": 0.9851531291611185,
+    "any_f1": 0.4021524956175515,
+    "critical_any_precision": 0.8217074668772484,
+    "critical_any_recall": 0.6235019973368842,
+    "critical_any_f1": 0.7090131354809402,
+    "new_any_precision": 0.07621779439635303,
+    "new_any_recall": 0.980883322346737,
+    "new_any_f1": 0.1414448669201521,
+    "new_critical_any_precision": 0.10344827586206896,
+    "new_critical_any_recall": 0.25906394199077126,
+    "new_critical_any_f1": 0.14785553047404063,
+    "empty_precision": 0.11567552800969796,
+    "empty_recall": 0.9907867797601638,
+    "empty_f1": 0.2071643707860015,
+    "full_precision": 0.13700080247229762,
+    "full_recall": 0.978775311051476,
+    "full_f1": 0.24035826081746972,
+    "topk_priority": {
+      "precision_at_10": 0.7957446808510638,
+      "recall_at_10": 0.02683545370866914,
+      "lift_at_10": 5.219332804487633,
+      "precision_at_20": 0.7893617021276594,
+      "recall_at_20": 0.05311902100667513,
+      "lift_at_20": 5.177466498569283,
+      "precision_at_50": 0.7910638297872339,
+      "recall_at_50": 0.1334962380787967,
+      "lift_at_50": 5.188630846814175
+    },
+    "topk_priority_new": {
+      "precision_at_10": 0.11914893617021274,
+      "recall_at_10": 0.014210762274695421,
+      "lift_at_10": 2.579256371057097,
+      "precision_at_20": 0.11808510638297874,
+      "recall_at_20": 0.025954942442448076,
+      "lift_at_20": 2.556227296315517,
+      "precision_at_50": 0.11659574468085107,
+      "recall_at_50": 0.05996393620498961,
+      "lift_at_50": 2.523986591677303
+    },
+    "topk_p_empty": {
+      "precision_at_10": 0.8021276595744682,
+      "recall_at_10": 0.06718606929657205,
+      "lift_at_10": 11.556480058247717,
+      "precision_at_20": 0.8138297872340425,
+      "recall_at_20": 0.13622010110440602,
+      "lift_at_20": 11.725075921166448,
+      "precision_at_50": 0.8068085106382977,
+      "recall_at_50": 0.332938398012313,
+      "lift_at_50": 11.623918403415207
+    },
+    "topk_p_full": {
+      "precision_at_10": 0.8361702127659575,
+      "recall_at_10": 0.05032911461151477,
+      "lift_at_10": 10.04842410966868,
+      "precision_at_20": 0.8308510638297874,
+      "recall_at_20": 0.09956626641110117,
+      "lift_at_20": 9.984502836706412,
+      "precision_at_50": 0.8182978723404254,
+      "recall_at_50": 0.24475963629957104,
+      "lift_at_50": 9.833648632515454
+    },
+    "topk_baseline_imbalance": {
+      "precision_at_10": 0.8723404255319149,
+      "recall_at_10": 0.02990753030764727,
+      "lift_at_10": 5.721728475507834,
+      "precision_at_20": 0.8936170212765956,
+      "recall_at_20": 0.06086566297115412,
+      "lift_at_20": 5.861282828568999,
+      "precision_at_50": 0.8987234042553194,
+      "recall_at_50": 0.1528162543206849,
+      "lift_at_50": 5.894775873303681
+    },
+    "inventory_evaluable_rows": 98498,
+    "inventory_missing_rows": 32,
+    "inventory_bikes_mae": 0.9431366369128171,
+    "inventory_docks_mae": 0.9229925745808519,
+    "inventory_bikes_bias": 0.029981580610596973,
+    "inventory_docks_bias": -0.007095267800808813,
+    "model_version": "v7",
+    "range_start": "2026-11-10 00:30:00+00:00",
+    "range_end": "2026-11-10 23:30:00+00:00",
+    "sample_minutes": 10,
+    "snapshot_tolerance_minutes": 2
+  },
+  "active_metrics": {
+    "horizon_min": 30,
+    "rows": 98517,
+    "rows_total": 98530,
+    "unevaluable_rows": 13,
+    "windows": 47,
+    "event_rate_any": 0.1524609965792706,
+    "event_rate_empty": 0.06940934051991027,
+    "event_rate_full": 0.0832140645776871,
+    "event_rate_new_any": 0.04619507293157526,
+    "event_rate_new_empty": 0.021864246779743596,
+    "event_rate_new_full": 0.024381578813808785,
+    "issue_empty_rate": 0.05331059614076758,
+    "issue_full_rate": 0.0648822030715511,
+    "flagged_rate": 0.5943339728168743,
+    "critical_rate": 0.11227503882578642,
+    "mean_p_empty": 0.01371464878320694,
+    "mean_p_full": 0.01754741743206978,
+    "mean_risk_score": 0.07388502359390259,
+    "any_precision": 0.25247643120644897,
+    "any_recall": 0.9842210386151797,
+    "any_f1": 0.40186483988473876,
+    "critical_any_precision": 0.8230720549679053,
+    "critical_any_recall": 0.6061251664447403,
+    "critical_any_f1": 0.6981327403090373,
+    "new_any_precision": 0.0760349774559366,
+    "new_any_recall": 0.978246539222149,
+    "new_any_f1": 0.14110264171275533,
+    "new_critical_any_precision": 0.09700750384232891,
+    "new_critical_any_recall": 0.23577235772357724,
+    "new_critical_any_f1": 0.1374583653599795,
+    "empty_precision": 0.11555540374368083,
+    "empty_recall": 0.9894706054401872,
+    "empty_f1": 0.20694295763878268,
+    "full_precision": 0.13695518513458121,
+    "full_recall": 0.9781654061966333,
+    "full_f1": 0.24026966292134833,
+    "topk_priority": {
+      "precision_at_10": 0.7851063829787237,
+      "recall_at_10": 0.02627304498633787,
+      "lift_at_10": 5.149555627957052,
+      "precision_at_20": 0.7648936170212767,
+      "recall_at_20": 0.051047009587307283,
+      "lift_at_20": 5.016978992548942,
+      "precision_at_50": 0.7574468085106383,
+      "recall_at_50": 0.12619504632276188,
+      "lift_at_50": 4.968134968977533
+    },
+    "topk_priority_new": {
+      "precision_at_10": 0.10212765957446807,
+      "recall_at_10": 0.015040892405516015,
+      "lift_at_10": 2.2107911751917975,
+      "precision_at_20": 0.10638297872340427,
+      "recall_at_20": 0.027378200620141863,
+      "lift_at_20": 2.3029074741581232,
+      "precision_at_50": 0.11659574468085107,
+      "recall_at_50": 0.06710509425838525,
+      "lift_at_50": 2.523986591677303
+    },
+    "topk_p_empty": {
+      "precision_at_10": 0.6914893617021277,
+      "recall_at_10": 0.05286145860407575,
+      "lift_at_10": 9.962482808834238,
+      "precision_at_20": 0.6053191489361701,
+      "recall_at_20": 0.08809677234900626,
+      "lift_at_20": 8.7210041818872,
+      "precision_at_50": 0.5242553191489362,
+      "recall_at_50": 0.1770851739928953,
+      "lift_at_50": 7.55309465875925
+    },
+    "topk_p_full": {
+      "precision_at_10": 0.8234042553191488,
+      "recall_at_10": 0.04941069766111027,
+      "lift_at_10": 9.895013054559232,
+      "precision_at_20": 0.7851063829787233,
+      "recall_at_20": 0.09284035915962244,
+      "lift_at_20": 9.434779889230896,
+      "precision_at_50": 0.7468085106382978,
+      "recall_at_50": 0.21810856615903937,
+      "lift_at_50": 8.97454672390256
+    },
+    "topk_baseline_imbalance": {
+      "precision_at_10": 0.8723404255319149,
+      "recall_at_10": 0.02990753030764727,
+      "lift_at_10": 5.721728475507834,
+      "precision_at_20": 0.8936170212765956,
+      "recall_at_20": 0.06086566297115412,
+      "lift_at_20": 5.861282828568999,
+      "precision_at_50": 0.8987234042553194,
+      "recall_at_50": 0.1528162543206849,
+      "lift_at_50": 5.894775873303681
+    },
+    "inventory_evaluable_rows": 98498,
+    "inventory_missing_rows": 32,
+    "inventory_bikes_mae": 0.9658110619074116,
+    "inventory_docks_mae": 0.9441882216699695,
+    "inventory_bikes_bias": 0.03695285716384514,
+    "inventory_docks_bias": 0.0004092428469137971,
+    "model_version": "v5",
+    "range_start": "2026-11-10 00:30:00+00:00",
+    "range_end": "2026-11-10 23:30:00+00:00",
+    "sample_minutes": 10,
+    "snapshot_tolerance_minutes": 2
+  }
+}

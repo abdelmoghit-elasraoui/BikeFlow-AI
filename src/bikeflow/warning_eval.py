@@ -309,6 +309,7 @@ def _load_model_bundle(models_dir, data_dir):
             next((path for path in candidates if path and Path(path).exists()), None)
         )
     l1_models, base_tables, decision_models, decision_tables = {}, {}, {}, {}
+    decision_calibrations = {}
     for horizon in (30, 60):
         for flow in ("departures", "arrivals"):
             path = models_dir / f"{horizon}min_{flow}.txt"
@@ -329,6 +330,10 @@ def _load_model_bundle(models_dir, data_dir):
                 if model_path.exists() and base_path.exists():
                     decision_models[(horizon, flow)] = lgb.Booster(model_file=str(model_path))
                     decision_tables[(horizon, flow)] = np.load(base_path)
+                    cal_entry = entry.get("calibration")
+                    decision_calibrations[(horizon, flow)] = (
+                        float(cal_entry.get("scale", 1.0)) if isinstance(cal_entry, dict) else 1.0
+                    )
     live_models = {}
     metrics_path = models_dir / "live_metrics.json"
     if metrics_path.exists():
@@ -354,6 +359,7 @@ def _load_model_bundle(models_dir, data_dir):
         "base_tables": base_tables,
         "decision_models": decision_models,
         "decision_tables": decision_tables,
+        "decision_calibrations": decision_calibrations,
         "live_models": live_models,
     }
 
@@ -389,26 +395,29 @@ def score_outcomes(outcomes, bundle, weather_frame, horizon, chunk_size=250_000)
             + frame.weekday.to_numpy(np.int64) * 48
             + slot
         )
+        forecasts = {}
         predictions = {}
         for flow in ("departures", "arrivals"):
+            booster = bundle["l1_models"].get((horizon, flow))
+            table = bundle["base_tables"].get((horizon, flow))
+            if booster is None:
+                raise ValueError(f"No trained model for {horizon}min {flow}")
+            cal_entry = calibration.get(f"{horizon}min", {}).get(flow, 1.0)
+            weight = calibration_weight(
+                cal_entry,
+                hours=frame.hour.to_numpy(np.int64),
+                base=table[key] if table is not None else None,
+            )
+            forecast = (table[key] if table is not None else 0.0) + weight * booster.predict(
+                frame[features]
+            )
             decision = bundle["decision_models"].get((horizon, flow))
             if decision is not None:
-                table = bundle["decision_tables"][(horizon, flow)]
-                raw = poisson_predict(decision, frame, features, table[key])
+                decision_table = bundle["decision_tables"][(horizon, flow)]
+                scale = bundle.get("decision_calibrations", {}).get((horizon, flow), 1.0)
+                raw = poisson_predict(decision, frame, features, decision_table[key], scale=scale)
             else:
-                booster = bundle["l1_models"].get((horizon, flow))
-                table = bundle["base_tables"].get((horizon, flow))
-                if booster is None:
-                    raise ValueError(f"No trained model for {horizon}min {flow}")
-                cal_entry = calibration.get(f"{horizon}min", {}).get(flow, 1.0)
-                weight = calibration_weight(
-                    cal_entry,
-                    hours=frame.hour.to_numpy(np.int64),
-                    base=table[key] if table is not None else None,
-                )
-                raw = (table[key] if table is not None else 0.0) + weight * booster.predict(
-                    frame[features]
-                )
+                raw = forecast.copy()
             correction = bundle["live_models"].get((horizon, flow))
             if correction is not None:
                 for name in (
@@ -422,8 +431,11 @@ def score_outcomes(outcomes, bundle, weather_frame, horizon, chunk_size=250_000)
                     "is_full",
                 ):
                     frame[name] = chunk[name].to_numpy()
-                frame["calendar"] = raw
-                raw = raw + correction["booster"].predict(frame[correction["features"]])
+                # Live correction belongs to the L1 point forecast only; the
+                # risk probabilities use the calibrated Poisson decision rates.
+                frame["calendar"] = forecast
+                forecast = forecast + correction["booster"].predict(frame[correction["features"]])
+            forecasts[flow] = np.maximum(0.0, forecast)
             predictions[flow] = np.maximum(0.0, raw)
         states = [
             {
@@ -470,13 +482,15 @@ def score_outcomes(outcomes, bundle, weather_frame, horizon, chunk_size=250_000)
             part["new_full"] = part.went_full & (part.docks > 0)
         if "outcome_observed" not in part:
             part["outcome_observed"] = True
-        part["forecast_departures"] = predictions["departures"].astype("float32")
-        part["forecast_arrivals"] = predictions["arrivals"].astype("float32")
+        part["forecast_departures"] = forecasts["departures"].astype("float32")
+        part["forecast_arrivals"] = forecasts["arrivals"].astype("float32")
+        part["decision_departures"] = predictions["departures"].astype("float32")
+        part["decision_arrivals"] = predictions["arrivals"].astype("float32")
         part["expected_bikes_after"] = np.maximum(
-            0.0, chunk.bikes.to_numpy() + predictions["arrivals"] - predictions["departures"]
+            0.0, chunk.bikes.to_numpy() + forecasts["arrivals"] - forecasts["departures"]
         ).astype("float32")
         part["expected_docks_after"] = np.maximum(
-            0.0, chunk.docks.to_numpy() + predictions["departures"] - predictions["arrivals"]
+            0.0, chunk.docks.to_numpy() + forecasts["departures"] - forecasts["arrivals"]
         ).astype("float32")
         for field, dtype in (
             ("risk_score", "float32"),

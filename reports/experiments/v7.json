@@ -1,0 +1,490 @@
+{
+  "generated_at": "2026-12-27T23:37:10.636394+00:00",
+  "version": "v7",
+  "dataset_hash": "408c8f11d79d651eb6858466e4f8d0e80377af5ba5992661ab71478deaa7c85a",
+  "months": [
+    "202510",
+    "202511",
+    "202512",
+    "202601",
+    "202602",
+    "202603",
+    "202604",
+    "202605",
+    "202606",
+    "202607",
+    "202608",
+    "202609",
+    "202610",
+    "202611"
+  ],
+  "feature_groups": [
+    "calendar",
+    "weather",
+    "station"
+  ],
+  "feature_columns": [
+    "station_code",
+    "weekday",
+    "hour",
+    "minute_slot",
+    "is_weekend",
+    "day_of_year",
+    "temperature_2m",
+    "apparent_temperature",
+    "precipitation",
+    "wind_speed_10m",
+    "relative_humidity_2m",
+    "cloud_cover",
+    "snow_depth",
+    "visibility",
+    "wind_gusts_10m",
+    "dew_point_2m",
+    "snowfall",
+    "is_precipitating",
+    "is_cold",
+    "rain_last_3h",
+    "temp_anomaly_30d",
+    "latitude",
+    "longitude",
+    "neighbours_500m"
+  ],
+  "params": {
+    "n_estimators": 2000,
+    "learning_rate": 0.05,
+    "num_leaves": 63,
+    "min_child_samples": 80,
+    "subsample": 0.9,
+    "subsample_freq": 1,
+    "colsample_bytree": 0.8,
+    "reg_lambda": 1.0,
+    "random_state": 42,
+    "n_jobs": 4,
+    "verbose": -1,
+    "objective": "regression_l1"
+  },
+  "calibration": {
+    "30min": {
+      "departures": {
+        "mode": "busy",
+        "global": 1.1500000000000001,
+        "thresholds": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "bins": {
+          "2": 0.0,
+          "3": 1.3
+        }
+      },
+      "arrivals": {
+        "mode": "busy",
+        "global": 1.25,
+        "thresholds": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "bins": {
+          "2": 0.0,
+          "3": 1.35
+        }
+      }
+    },
+    "60min": {
+      "departures": {
+        "mode": "busy",
+        "global": 1.25,
+        "thresholds": [
+          0.0,
+          0.0,
+          2.0
+        ],
+        "bins": {
+          "2": 0.0,
+          "3": 1.4000000000000001
+        }
+      },
+      "arrivals": {
+        "mode": "busy",
+        "global": 1.1500000000000001,
+        "thresholds": [
+          0.0,
+          0.0,
+          2.0
+        ],
+        "bins": {
+          "2": 0.0,
+          "3": 1.2000000000000002
+        }
+      }
+    }
+  },
+  "decision_model": {
+    "objective": "poisson",
+    "models": {
+      "30min": {
+        "departures": {
+          "objective": "poisson",
+          "model_file": "30min_departures_poisson.txt",
+          "base_file": "30min_departures_poisson_base.npy",
+          "calibration": {
+            "method": "validation_mean_ratio",
+            "scale": 0.9893273684519751,
+            "validation_mae_raw": 0.7416208511675191,
+            "validation_mae_calibrated": 0.7396561660190396
+          }
+        },
+        "arrivals": {
+          "objective": "poisson",
+          "model_file": "30min_arrivals_poisson.txt",
+          "base_file": "30min_arrivals_poisson_base.npy",
+          "calibration": {
+            "method": "validation_mean_ratio",
+            "scale": 1.001209779145631,
+            "validation_mae_raw": 0.740363605123041,
+            "validation_mae_calibrated": 0.7405699894433201
+          }
+        }
+      },
+      "60min": {
+        "departures": {
+          "objective": "poisson",
+          "model_file": "60min_departures_poisson.txt",
+          "base_file": "60min_departures_poisson_base.npy",
+          "calibration": {
+            "method": "validation_mean_ratio",
+            "scale": 0.9910979409917373,
+            "validation_mae_raw": 1.1466831786543077,
+            "validation_mae_calibrated": 1.1442377503010388
+          }
+        },
+        "arrivals": {
+          "objective": "poisson",
+          "model_file": "60min_arrivals_poisson.txt",
+          "base_file": "60min_arrivals_poisson_base.npy",
+          "calibration": {
+            "method": "validation_mean_ratio",
+            "scale": 0.9960643351869153,
+            "validation_mae_raw": 1.148010614507834,
+            "validation_mae_calibrated": 1.1469574041382775
+          }
+        }
+      }
+    }
+  },
+  "metrics": {
+    "generated_at": "2026-12-27T21:37:04.973749+00:00",
+    "version": "v7",
+    "horizons": {
+      "30min": {
+        "val_start": "2026-11-04",
+        "test_start": "2026-11-18",
+        "flows": {
+          "departures": {
+            "model_mae": 0.7195486967600788,
+            "baseline_mae": 0.8386483082387257,
+            "improvement_pct": 14.201377419907052,
+            "busy50_model_mae": 2.9479120796755818,
+            "busy50_baseline_mae": 3.2725786420500405,
+            "test_windows": 1392768,
+            "best_iteration": 573,
+            "station_categories": 2130,
+            "unknown_station_code": 2130,
+            "model_file": "30min_departures.txt",
+            "poisson_model_mae": 0.756426447177818,
+            "poisson_raw_mae": 0.7589157493297459,
+            "poisson_calibration_scale": 0.9893273684519751
+          },
+          "arrivals": {
+            "model_mae": 0.7227090003616174,
+            "baseline_mae": 0.8341119890703321,
+            "improvement_pct": 13.355879086797446,
+            "busy50_model_mae": 3.03857484173248,
+            "busy50_baseline_mae": 3.2833751008878127,
+            "test_windows": 1392768,
+            "best_iteration": 1616,
+            "station_categories": 2130,
+            "unknown_station_code": 2130,
+            "model_file": "30min_arrivals.txt",
+            "poisson_model_mae": 0.7633441691934449,
+            "poisson_raw_mae": 0.7630483474887453,
+            "poisson_calibration_scale": 1.001209779145631
+          }
+        }
+      },
+      "60min": {
+        "val_start": "2026-11-04",
+        "test_start": "2026-11-18",
+        "flows": {
+          "departures": {
+            "model_mae": 1.2526163906910095,
+            "baseline_mae": 1.4030078747907893,
+            "improvement_pct": 10.719218815660996,
+            "busy50_model_mae": 5.34177304922437,
+            "busy50_baseline_mae": 5.839920164110842,
+            "test_windows": 696384,
+            "best_iteration": 800,
+            "station_categories": 2130,
+            "unknown_station_code": 2130,
+            "model_file": "60min_departures.txt",
+            "poisson_model_mae": 1.2500836774249968,
+            "poisson_raw_mae": 1.2535031762994573,
+            "poisson_calibration_scale": 0.9910979409917373
+          },
+          "arrivals": {
+            "model_mae": 1.256391106673817,
+            "baseline_mae": 1.3972002334825875,
+            "improvement_pct": 10.077948989301065,
+            "busy50_model_mae": 5.431973852616833,
+            "busy50_baseline_mae": 5.881800006725855,
+            "test_windows": 696384,
+            "best_iteration": 1549,
+            "station_categories": 2130,
+            "unknown_station_code": 2130,
+            "model_file": "60min_arrivals.txt",
+            "poisson_model_mae": 1.2593882350078833,
+            "poisson_raw_mae": 1.2609656334490238,
+            "poisson_calibration_scale": 0.9960643351869153
+          }
+        }
+      }
+    }
+  },
+  "live_metrics": {
+    "30min": {
+      "departures": {
+        "features": [
+          "bikes",
+          "docks",
+          "capacity",
+          "bike_ratio",
+          "dock_ratio",
+          "is_renting",
+          "is_empty",
+          "is_full",
+          "calendar",
+          "hour",
+          "is_weekend",
+          "station_code"
+        ],
+        "params": {
+          "n_estimators": 400,
+          "learning_rate": 0.05,
+          "num_leaves": 15,
+          "min_child_samples": 50,
+          "subsample": 0.9,
+          "subsample_freq": 1,
+          "colsample_bytree": 0.9,
+          "reg_lambda": 1.0,
+          "random_state": 42,
+          "n_jobs": 4,
+          "verbose": -1,
+          "objective": "regression_l1"
+        },
+        "train_rows": 2912531,
+        "validation": {
+          "rows": 713484,
+          "windows": 347,
+          "validation_start": "2026-11-24 18:00:00+00:00",
+          "mae_baseline": 0.7668272869468692,
+          "mae_calendar": 0.7198858936050344,
+          "mae_blended": 0.711181938310303,
+          "bias_calendar": 0.15040287357399768,
+          "bias_blended": 0.16667157019522424,
+          "improvement_pct": 1.2090742952530855,
+          "windows_improved_pct": 67.72334293948127,
+          "min_improvement_pct": 0.5,
+          "min_windows_improved_pct": 50.0,
+          "enabled": true
+        },
+        "feature_window": {
+          "start": "2026-10-16 09:30:00+00:00",
+          "end": "2026-12-27 23:30:00+00:00"
+        },
+        "model_file": "live_30min_departures.txt"
+      },
+      "arrivals": {
+        "features": [
+          "bikes",
+          "docks",
+          "capacity",
+          "bike_ratio",
+          "dock_ratio",
+          "is_renting",
+          "is_empty",
+          "is_full",
+          "calendar",
+          "hour",
+          "is_weekend",
+          "station_code"
+        ],
+        "params": {
+          "n_estimators": 400,
+          "learning_rate": 0.05,
+          "num_leaves": 15,
+          "min_child_samples": 50,
+          "subsample": 0.9,
+          "subsample_freq": 1,
+          "colsample_bytree": 0.9,
+          "reg_lambda": 1.0,
+          "random_state": 42,
+          "n_jobs": 4,
+          "verbose": -1,
+          "objective": "regression_l1"
+        },
+        "train_rows": 2912531,
+        "validation": {
+          "rows": 713484,
+          "windows": 347,
+          "validation_start": "2026-11-24 18:00:00+00:00",
+          "mae_baseline": 0.7587780524861104,
+          "mae_calendar": 0.7214938480339161,
+          "mae_blended": 0.7052358486432684,
+          "bias_calendar": 0.15216449733980567,
+          "bias_blended": 0.1586199970900106,
+          "improvement_pct": 2.2533801826517443,
+          "windows_improved_pct": 70.31700288184439,
+          "min_improvement_pct": 0.5,
+          "min_windows_improved_pct": 50.0,
+          "enabled": true
+        },
+        "feature_window": {
+          "start": "2026-10-16 09:30:00+00:00",
+          "end": "2026-12-27 23:30:00+00:00"
+        },
+        "model_file": "live_30min_arrivals.txt"
+      }
+    },
+    "60min": {
+      "departures": {
+        "features": [
+          "bikes",
+          "docks",
+          "capacity",
+          "bike_ratio",
+          "dock_ratio",
+          "is_renting",
+          "is_empty",
+          "is_full",
+          "calendar",
+          "hour",
+          "is_weekend",
+          "station_code"
+        ],
+        "params": {
+          "n_estimators": 400,
+          "learning_rate": 0.05,
+          "num_leaves": 15,
+          "min_child_samples": 50,
+          "subsample": 0.9,
+          "subsample_freq": 1,
+          "colsample_bytree": 0.9,
+          "reg_lambda": 1.0,
+          "random_state": 42,
+          "n_jobs": 4,
+          "verbose": -1,
+          "objective": "regression_l1"
+        },
+        "train_rows": 1454151,
+        "validation": {
+          "rows": 355770,
+          "windows": 173,
+          "validation_start": "2026-11-24 18:00:00+00:00",
+          "mae_baseline": 1.470936279056694,
+          "mae_calendar": 1.3470389567357879,
+          "mae_blended": 1.3189296485224897,
+          "bias_calendar": 0.5260679451540456,
+          "bias_blended": 0.5237600063000484,
+          "improvement_pct": 2.0867479795398074,
+          "windows_improved_pct": 73.98843930635837,
+          "min_improvement_pct": 0.5,
+          "min_windows_improved_pct": 50.0,
+          "enabled": true
+        },
+        "feature_window": {
+          "start": "2026-10-16 10:00:00+00:00",
+          "end": "2026-12-27 23:00:00+00:00"
+        },
+        "model_file": "live_60min_departures.txt"
+      },
+      "arrivals": {
+        "features": [
+          "bikes",
+          "docks",
+          "capacity",
+          "bike_ratio",
+          "dock_ratio",
+          "is_renting",
+          "is_empty",
+          "is_full",
+          "calendar",
+          "hour",
+          "is_weekend",
+          "station_code"
+        ],
+        "params": {
+          "n_estimators": 400,
+          "learning_rate": 0.05,
+          "num_leaves": 15,
+          "min_child_samples": 50,
+          "subsample": 0.9,
+          "subsample_freq": 1,
+          "colsample_bytree": 0.9,
+          "reg_lambda": 1.0,
+          "random_state": 42,
+          "n_jobs": 4,
+          "verbose": -1,
+          "objective": "regression_l1"
+        },
+        "train_rows": 1454151,
+        "validation": {
+          "rows": 355770,
+          "windows": 173,
+          "validation_start": "2026-11-24 18:00:00+00:00",
+          "mae_baseline": 1.451738482727605,
+          "mae_calendar": 1.3402326409165641,
+          "mae_blended": 1.2999017494360945,
+          "bias_calendar": 0.5060474522972449,
+          "bias_blended": 0.490216569567097,
+          "improvement_pct": 3.009245577908622,
+          "windows_improved_pct": 87.28323699421965,
+          "min_improvement_pct": 0.5,
+          "min_windows_improved_pct": 50.0,
+          "enabled": true
+        },
+        "feature_window": {
+          "start": "2026-10-16 10:00:00+00:00",
+          "end": "2026-12-27 23:00:00+00:00"
+        },
+        "model_file": "live_60min_arrivals.txt"
+      }
+    }
+  },
+  "artifact_hashes": {
+    "30min_arrivals.txt": "2ecf4540aa24be864544e3483bab0f3d6c09eea5616dde587aeaa4a74d38504d",
+    "30min_arrivals_base.npy": "99db47398689ac4674cbec274a48923fb500b91419fc202d946f120f8f2602c5",
+    "30min_arrivals_poisson.txt": "f816f61149783564e50c3baed1e8642bb92968732493e344ac8bc78cc3b1241c",
+    "30min_arrivals_poisson_base.npy": "c963b3b47cf8102c55c9c8bb97f17fc85d30737aa2d2cd976c811451c704e0a6",
+    "30min_departures.txt": "acd1430c65a71a121037cd5d8b1a2c6af2ba2fb62cd6528069c4e52a396d8f8a",
+    "30min_departures_base.npy": "e9eff331895bc655aff69cb5a3c768ad5a5ec22d1417ea52e2ad4fd65d79f3db",
+    "30min_departures_poisson.txt": "79001cdf34f456bff1d684ae4e4836ca47245adfefa2624beada3b6fcf60a510",
+    "30min_departures_poisson_base.npy": "4044746f9d109af1c2fe04e79a2f6d773d2985aa29ea383e3732838f742d39f6",
+    "60min_arrivals.txt": "e06fee8a858415e2bf0bbe44908330afb014340472b64b4cf2e5a8a5d69b7004",
+    "60min_arrivals_base.npy": "99a65f5e1b7b580dfa6077d88a7cfaefada4986f20c3cdc449e1008adb0f6d24",
+    "60min_arrivals_poisson.txt": "ef9e7df974e29dfdc3bda0356bd9a48b8805d1a49939be820db5cc72a5c57a17",
+    "60min_arrivals_poisson_base.npy": "10ad97aa232de882c7da4a0bc0b708f8e55835ddf2a04325ab6fd238915e99cb",
+    "60min_departures.txt": "249712f73e6e3c9728f513924a03041e3b1c82ff382e44bfc83c6659f4415ce3",
+    "60min_departures_base.npy": "af520c547026b662aa6310cda6f4367f403a9fa460f4707ec662e5bb04c92884",
+    "60min_departures_poisson.txt": "a0c452169ec38cb4151ef8b181479a9b9ad298c810f00a08b9d71f846a0f819c",
+    "60min_departures_poisson_base.npy": "eabd559db6e79f70afd694011209f05ebffa63aa2b547f71f4610ded6c5bf003",
+    "live_30min_arrivals.txt": "e88e9afb23189ad900c8017595fd7230c93a7a4c7f3ec092d1dd253b1ab2e03d",
+    "live_30min_departures.txt": "5d37acd065485d7ed8ae6d8506b74a18c32af746839baf2b5e1aba098d798c73",
+    "live_60min_arrivals.txt": "84ed60c3af7116c5c99fff63e0dd74bec1eb52e913af301c0f466ac85e6c1a84",
+    "live_60min_departures.txt": "2b9e0ca3c92375b630cf9c29b10efc970edc7faea6c24c225a239f743adff45b",
+    "live_metrics.json": "d458e6b9d1d541ae56ca27a3e607e2b95575a601fc9896bedb83a227c78eb7a3",
+    "metadata.json": "634d2235bb257041dac4d766c2aea0305c3f040ab595d9bc3e57cd885f76f1b4",
+    "metrics.json": "a19c5c24efd5eafbf602f75ac18ac7b42e8ebdef7615d89327667b8c2a3115f4"
+  }
+}

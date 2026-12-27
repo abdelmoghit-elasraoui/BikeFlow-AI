@@ -95,6 +95,9 @@ def test_promotion_gate_evaluates_same_window_and_can_accept_or_reject(tiny_data
     assert accepted["checks"]["valid_outputs"] is True
     assert accepted["slices"][0]["rows"] > 0
     assert "candidate_metrics" in accepted and "active_metrics" in accepted
+    flow_metrics = accepted["candidate_metrics"]["horizons"]["30min"]["flows"]["departures"]
+    assert flow_metrics["model"] == "l1"
+    assert flow_metrics["decision"]["model"] == "l1"
     rejected = promotion_gate(
         "vcandidate",
         "vactive",
@@ -105,6 +108,127 @@ def test_promotion_gate_evaluates_same_window_and_can_accept_or_reject(tiny_data
     assert rejected["accepted"] is False
     assert rejected["checks"]["overall_improvement"] is False
     assert json.loads((tmp_path / "gate_reject.json").read_text())["accepted"] is False
+
+
+def test_forecast_gate_uses_l1_even_when_poisson_decision_exists(tiny_dataset, tmp_path):
+    from bikeflow.monitoring import evaluate_version_window
+
+    run_training(
+        tiny_dataset,
+        tmp_path / "models",
+        "vdual",
+        months=("tiny",),
+        trees=15,
+        poisson=True,
+        feature_groups=["calendar"],
+    )
+    report = evaluate_version_window(
+        "vdual",
+        tiny_dataset,
+        "2026-02-16",
+        "2026-03-02",
+        models_dir=tmp_path / "models",
+        horizons=(30,),
+        flows=("departures",),
+        data_dir=tmp_path,
+    )
+    flow = report["horizons"]["30min"]["flows"]["departures"]
+    assert flow["model"] == "l1"
+    assert flow["decision"]["model"] == "poisson"
+    assert flow["decision"]["calibration_scale"] > 0
+
+
+def test_promotion_gate_combines_forecast_and_risk_gates(monkeypatch):
+    from bikeflow.monitoring import promotion_gate
+
+    monkeypatch.delenv("BIKEFLOW_DATABASE_URL", raising=False)
+
+    def metrics(mae):
+        return {
+            "horizons": {
+                "30min": {
+                    "flows": {
+                        "departures": {
+                            "rows": 10,
+                            "mae": mae,
+                            "busy50_mae": mae,
+                            "bias": 0.0,
+                            "nonfinite": False,
+                            "model": "l1",
+                            "decision": {"model": "l1"},
+                        }
+                    }
+                }
+            }
+        }
+
+    active_risk = {
+        "any_precision": 0.25,
+        "any_recall": 0.90,
+        "inventory_bikes_mae": 0.90,
+        "inventory_docks_mae": 0.88,
+        "mean_p_empty": 0.07,
+        "event_rate_empty": 0.069,
+        "mean_p_full": 0.08,
+        "event_rate_full": 0.080,
+    }
+    kwargs = dict(
+        targets_dir=".",
+        start="2026-02-16",
+        end="2026-03-02",
+        horizons=(30,),
+        flows=("departures",),
+        candidate_metrics=metrics(0.9),
+        active_metrics=metrics(1.0),
+        active_risk_metrics=active_risk,
+    )
+    accepted = promotion_gate(
+        "candidate",
+        "active",
+        candidate_risk_metrics=active_risk,
+        **kwargs,
+    )
+    assert accepted["accepted"] is True
+    assert accepted["forecast_accepted"] is True
+    assert accepted["risk_accepted"] is True
+    rejected = promotion_gate(
+        "candidate",
+        "active",
+        candidate_risk_metrics={**active_risk, "any_recall": 0.5},
+        **kwargs,
+    )
+    assert rejected["accepted"] is False
+    assert rejected["forecast_accepted"] is True
+    assert rejected["risk_accepted"] is False
+
+
+def test_risk_gate_accepts_and_rejects_warning_regressions():
+    from bikeflow.monitoring import risk_gate
+
+    active = {
+        "any_precision": 0.25,
+        "any_recall": 0.90,
+        "inventory_bikes_mae": 0.90,
+        "inventory_docks_mae": 0.88,
+        "mean_p_empty": 0.07,
+        "event_rate_empty": 0.069,
+        "mean_p_full": 0.08,
+        "event_rate_full": 0.080,
+    }
+    candidate = {
+        **active,
+        "any_precision": 0.27,
+        "inventory_bikes_mae": 0.85,
+        "mean_p_empty": 0.069,
+    }
+    accepted = risk_gate(candidate, active)
+    assert accepted["accepted"] is True
+    rejected = risk_gate({**active, "any_recall": 0.70}, active)
+    assert rejected["accepted"] is False
+    assert rejected["checks"]["any_recall"]["ok"] is False
+    miscalibrated = risk_gate({**active, "mean_p_empty": 0.20}, active)
+    assert miscalibrated["accepted"] is False
+    assert miscalibrated["checks"]["calibration_p_empty"]["ok"] is False
 
 
 def test_tile_proxy_caches_and_validates_coordinates(tmp_path):

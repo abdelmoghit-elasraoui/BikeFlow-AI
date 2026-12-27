@@ -66,6 +66,9 @@ def main():
     train.add_argument("--learning-rate", type=float, default=0.05)
     train.add_argument("--offset", choices=("mean", "median"), default="mean")
     train.add_argument("--shrinkage", choices=("global", "hour", "busy"), default="global")
+    train.add_argument("--val-days", type=int, default=14)
+    train.add_argument("--test-days", type=int, default=14)
+    train.add_argument("--early-stopping", type=int, default=50)
     train.add_argument(
         "--poisson", action="store_true", help="Also train Poisson mean models for scoring"
     )
@@ -97,6 +100,8 @@ def main():
     train_live.add_argument("--flow", choices=("departures", "arrivals"), default="departures")
     train_live.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
     train_live.add_argument("--events", type=Path, default=None)
+    train_live.add_argument("--min-improvement-pct", type=float, default=0.5)
+    train_live.add_argument("--min-windows-improved-pct", type=float, default=50.0)
     weather_fetch = sub.add_parser(
         "weather-fetch", help="Cache historical hourly forecasts for training"
     )
@@ -278,8 +283,21 @@ def main():
     promotion.add_argument("--min-improvement-pct", type=float, default=0.0)
     promotion.add_argument("--max-regression-pct", type=float, default=0.5)
     promotion.add_argument("--max-busy-regression-pct", type=float, default=2.0)
+    promotion.add_argument("--candidate-risk-file", type=Path, default=None)
+    promotion.add_argument("--active-risk-file", type=Path, default=None)
     promotion.add_argument("--store", default=None)
     promotion.add_argument("--out", type=Path, default=None)
+
+    risk = sub.add_parser(
+        "risk-gate", help="Compare warning/risk evaluation reports for candidate vs active"
+    )
+    risk.add_argument("--candidate-file", type=Path, required=True)
+    risk.add_argument("--active-file", type=Path, required=True)
+    risk.add_argument("--max-precision-regression-pct", type=float, default=2.0)
+    risk.add_argument("--max-recall-regression-pct", type=float, default=2.0)
+    risk.add_argument("--max-inventory-regression-pct", type=float, default=2.0)
+    risk.add_argument("--max-calibration-error-inflation-pct", type=float, default=5.0)
+    risk.add_argument("--out", type=Path, default=None)
 
     serve = sub.add_parser("serve", help="Serve forecasts and the ranked queue")
     serve.add_argument("--version", default="v1")
@@ -344,6 +362,9 @@ def main():
                         "colsample_bytree": args.colsample,
                         "learning_rate": args.learning_rate,
                     },
+                    val_days=args.val_days,
+                    test_days=args.test_days,
+                    early_stopping=args.early_stopping,
                 ),
                 indent=2,
                 default=str,
@@ -409,6 +430,8 @@ def main():
                     weather_cache=args.weather_cache,
                     event_path=args.events,
                     data_dir=args.data_dir,
+                    min_improvement_pct=args.min_improvement_pct,
+                    min_windows_improved_pct=args.min_windows_improved_pct,
                 ),
                 indent=2,
                 default=str,
@@ -601,6 +624,14 @@ def main():
             min_improvement_pct=args.min_improvement_pct,
             max_regression_pct=args.max_regression_pct,
             max_busy_regression_pct=args.max_busy_regression_pct,
+            candidate_risk_metrics=(
+                json.loads(args.candidate_risk_file.read_text())
+                if args.candidate_risk_file
+                else None
+            ),
+            active_risk_metrics=(
+                json.loads(args.active_risk_file.read_text()) if args.active_risk_file else None
+            ),
             out_path=args.out,
             store_url=args.store,
         )
@@ -608,10 +639,35 @@ def main():
             json.dumps(
                 {
                     "accepted": result["accepted"],
+                    "forecast_accepted": result["forecast_accepted"],
+                    "risk_accepted": result["risk_accepted"],
                     "checks": result["checks"],
                     "mean_improvement_pct": result["mean_improvement_pct"],
                 },
                 indent=2,
+            )
+        )
+    if args.command == "risk-gate":
+        from .monitoring import risk_gate
+
+        candidate_metrics = json.loads(args.candidate_file.read_text())
+        active_metrics = json.loads(args.active_file.read_text())
+        result = risk_gate(
+            candidate_metrics,
+            active_metrics,
+            max_precision_regression_pct=args.max_precision_regression_pct,
+            max_recall_regression_pct=args.max_recall_regression_pct,
+            max_inventory_regression_pct=args.max_inventory_regression_pct,
+            max_calibration_error_inflation_pct=args.max_calibration_error_inflation_pct,
+        )
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(result, indent=2, default=str) + "\n")
+        print(
+            json.dumps(
+                {"accepted": result["accepted"], "checks": result["checks"]},
+                indent=2,
+                default=str,
             )
         )
     if args.command == "serve":
