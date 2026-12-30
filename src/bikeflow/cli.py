@@ -299,6 +299,40 @@ def main():
     risk.add_argument("--max-calibration-error-inflation-pct", type=float, default=5.0)
     risk.add_argument("--out", type=Path, default=None)
 
+    mlops = sub.add_parser(
+        "mlops-cycle",
+        help="Check monthly labels, evaluate outcomes, trigger retraining and promotion gate",
+    )
+    mlops.add_argument("--models", type=Path, default=None)
+    mlops.add_argument("--targets-root", type=Path, default=None)
+    mlops.add_argument("--previous-targets", type=Path, default=None)
+    mlops.add_argument("--archive-dir", type=Path, default=None)
+    mlops.add_argument("--weather-cache", type=Path, default=None)
+    mlops.add_argument("--mapping", type=Path, default=None)
+    mlops.add_argument("--reports-dir", type=Path, default=None)
+    mlops.add_argument("--state-out", type=Path, default=None)
+    mlops.add_argument("--active-version", default=None)
+    mlops.add_argument("--candidate-version", default=None)
+    mlops.add_argument("--s3-base", default=None)
+    mlops.add_argument("--eval-days", type=int, default=14)
+    mlops.add_argument("--gate-days", type=int, default=14)
+    mlops.add_argument("--store", default=None)
+    mlops.add_argument("--trees", type=int, default=1200)
+    mlops.add_argument("--num-leaves", type=int, default=63)
+    mlops.add_argument("--min-child-samples", type=int, default=80)
+    mlops.add_argument("--colsample", type=float, default=0.8)
+    mlops.add_argument("--val-days", type=int, default=14)
+    mlops.add_argument("--test-days", type=int, default=14)
+    mlops.add_argument("--early-stopping", type=int, default=50)
+    mlops.add_argument("--skip-evaluate", action="store_true")
+    mlops.add_argument("--evaluate-only", action="store_true")
+    mlops.add_argument("--skip-download", action="store_true")
+    mlops.add_argument("--skip-weather-fetch", action="store_true")
+    mlops.add_argument("--force-retrain", action="store_true")
+    mlops.add_argument("--candidate-risk-file", type=Path, default=None)
+    mlops.add_argument("--active-risk-file", type=Path, default=None)
+    mlops.add_argument("--activate-if-accepted", action="store_true")
+
     serve = sub.add_parser("serve", help="Serve forecasts and the ranked queue")
     serve.add_argument("--version", default="v1")
     serve.add_argument("--models", type=Path, default=Path("data/models"))
@@ -670,6 +704,42 @@ def main():
                 default=str,
             )
         )
+    if args.command == "mlops-cycle":
+        from .mlops import S3_TRIPDATA_BASE, mlops_cycle
+
+        result = mlops_cycle(
+            data_dir=args.data_dir,
+            models_dir=args.models,
+            processed_root=args.targets_root,
+            previous_targets=args.previous_targets,
+            archive_dir=args.archive_dir,
+            weather_cache=args.weather_cache,
+            mapping_path=args.mapping,
+            reports_dir=args.reports_dir or Path("reports"),
+            state_out=args.state_out,
+            active_version=args.active_version,
+            candidate_version=args.candidate_version,
+            s3_base=args.s3_base or S3_TRIPDATA_BASE,
+            eval_days=args.eval_days,
+            fetch_weather=not args.skip_weather_fetch,
+            skip_download=args.skip_download,
+            store_url=args.store,
+            force_retrain=args.force_retrain,
+            skip_evaluate=args.skip_evaluate,
+            evaluate_only=args.evaluate_only,
+            trees=args.trees,
+            num_leaves=args.num_leaves,
+            min_child_samples=args.min_child_samples,
+            colsample=args.colsample,
+            val_days=args.val_days,
+            test_days=args.test_days,
+            early_stopping=args.early_stopping,
+            gate_days=args.gate_days,
+            candidate_risk_file=args.candidate_risk_file,
+            active_risk_file=args.active_risk_file,
+            activate_if_accepted=args.activate_if_accepted,
+        )
+        print(json.dumps(result, indent=2, default=str))
     if args.command == "serve":
         import uvicorn
 

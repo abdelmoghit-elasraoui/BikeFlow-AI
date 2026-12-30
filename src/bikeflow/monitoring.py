@@ -10,9 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 import lightgbm as lgb
 import numpy as np
@@ -487,6 +492,145 @@ def risk_gate(
     return result
 
 
+def _mlflow_request(
+    base_uri, path, payload=None, method="POST", query=None, timeout=20, allow_404=False
+):
+    """Call an MLflow tracking server's REST API."""
+    url = f"{base_uri.rstrip('/')}/api/2.0/mlflow{path}"
+    if query:
+        url += "?" + urlencode(query)
+    data = json.dumps(payload, default=str).encode("utf-8") if payload is not None else None
+    request = Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "BikeFlowAI/0.1",
+        },
+        method=method,
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            raw = response.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+    except HTTPError as error:
+        if allow_404 and error.code == 404:
+            return None
+        detail = error.read(300).decode("utf-8", errors="replace")
+        raise RuntimeError(f"MLflow {path} returned HTTP {error.code}: {detail}") from error
+    except URLError as error:
+        raise RuntimeError(f"MLflow {path} unreachable: {error}") from error
+
+
+def _mlflow_post(base_uri, path, payload, timeout=20, allow_404=False):
+    return _mlflow_request(base_uri, path, payload, timeout=timeout, allow_404=allow_404)
+
+
+def log_to_mlflow_rest(tracking_uri, version, record, metadata=None):
+    """Track a BikeFlow experiment in MLflow using its REST API (no client dependency)."""
+    experiment_name = "bikeflow"
+    experiment = _mlflow_request(
+        tracking_uri,
+        "/experiments/get-by-name",
+        method="GET",
+        query={"experiment_name": experiment_name},
+        allow_404=True,
+    )
+    if experiment is None:
+        created = _mlflow_post(tracking_uri, "/experiments/create", {"name": experiment_name})
+        experiment_id = str(created["experiment_id"])
+    else:
+        experiment_id = str(experiment["experiment"]["experiment_id"])
+    now_ms = int(time.time() * 1000)
+    run = _mlflow_post(
+        tracking_uri,
+        "/runs/create",
+        {
+            "experiment_id": experiment_id,
+            "start_time": now_ms,
+            "tags": [
+                {"key": "mlflow.runName", "value": str(version)},
+                {"key": "bikeflow.version", "value": str(version)},
+            ],
+        },
+    )
+    run_id = run["run"]["info"]["run_id"]
+    metadata = metadata or record.get("metadata") or {}
+    metrics_payload = record.get("metrics") or {}
+    params = {
+        "version": version,
+        "dataset_hash": metadata.get("dataset_hash") or "",
+        "feature_groups": ",".join(metadata.get("feature_groups") or []),
+        "months": ",".join(str(month) for month in (metadata.get("months") or [])),
+        "decision_model": (metadata.get("decision_model") or {}).get("objective") or "none",
+    }
+    for key, value in (metadata.get("params") or {}).items():
+        params[str(key)] = value
+    metric_values = {}
+    for horizon, horizon_metrics in (metrics_payload.get("horizons") or {}).items():
+        for flow, flow_metrics in (horizon_metrics.get("flows") or {}).items():
+            for name in (
+                "model_mae",
+                "baseline_mae",
+                "improvement_pct",
+                "busy50_model_mae",
+                "busy50_baseline_mae",
+                "poisson_model_mae",
+                "poisson_raw_mae",
+                "poisson_calibration_scale",
+            ):
+                value = flow_metrics.get(name)
+                if isinstance(value, (int, float)) and math.isfinite(float(value)):
+                    metric_values[f"{horizon}_{flow}_{name}"] = float(value)
+    for horizon, horizon_metrics in (record.get("live_metrics") or {}).items():
+        for flow, flow_metrics in horizon_metrics.items():
+            validation = flow_metrics.get("validation") or {}
+            for name in ("improvement_pct", "windows_improved_pct", "mae_calendar", "mae_blended"):
+                value = validation.get(name)
+                if isinstance(value, (int, float)) and math.isfinite(float(value)):
+                    metric_values[f"live_{horizon}_{flow}_{name}"] = float(value)
+    tags = [
+        {"key": "bikeflow.dataset_hash", "value": str(meta_value(metadata, "dataset_hash", ""))},
+        {
+            "key": "bikeflow.feature_groups",
+            "value": ",".join(metadata.get("feature_groups") or []),
+        },
+        {
+            "key": "bikeflow.months",
+            "value": ",".join(str(month) for month in (metadata.get("months") or [])),
+        },
+        {"key": "bikeflow.generated_at", "value": str(record.get("generated_at", ""))},
+    ]
+    for filename, digest in (record.get("artifact_hashes") or {}).items():
+        tags.append({"key": f"artifact.{filename}.sha256", "value": str(digest)})
+    _mlflow_post(
+        tracking_uri,
+        "/runs/log-batch",
+        {
+            "run_id": run_id,
+            "params": [
+                {"key": str(key)[:250], "value": str(value)[:500]} for key, value in params.items()
+            ],
+            "metrics": [
+                {"key": key, "value": value, "timestamp": now_ms, "step": 0}
+                for key, value in metric_values.items()
+            ],
+            "tags": tags,
+        },
+    )
+    _mlflow_post(
+        tracking_uri,
+        "/runs/update",
+        {"run_id": run_id, "status": "FINISHED", "end_time": int(time.time() * 1000)},
+    )
+    log(f"Logged {version} to MLflow at {tracking_uri} (run_id={run_id})")
+    return run_id
+
+
+def meta_value(mapping, key, default=None):
+    return (mapping or {}).get(key, default)
+
+
 def log_experiment(
     version,
     models_dir=Path("data/models"),
@@ -535,27 +679,7 @@ def log_experiment(
     tracking_uri = mlflow_tracking_uri or os.getenv("BIKEFLOW_MLFLOW_TRACKING_URI")
     if tracking_uri:
         try:
-            import mlflow
-
-            mlflow.set_tracking_uri(tracking_uri)
-            mlflow.set_experiment("bikeflow")
-            with mlflow.start_run(run_name=version):
-                for key, value in (metadata.get("params") or {}).items():
-                    mlflow.log_param(key, value)
-                mlflow.log_param("dataset_hash", metadata.get("dataset_hash"))
-                mlflow.log_param("feature_groups", ",".join(metadata.get("feature_groups") or []))
-                for horizon, horizon_metrics in (metrics.get("horizons") or {}).items():
-                    for flow, flow_metrics in (horizon_metrics.get("flows") or {}).items():
-                        for name in (
-                            "model_mae",
-                            "baseline_mae",
-                            "improvement_pct",
-                            "busy50_model_mae",
-                        ):
-                            if flow_metrics.get(name) is not None:
-                                mlflow.log_metric(f"{horizon}_{flow}_{name}", flow_metrics[name])
-                mlflow.log_dict(record, f"{version}.json")
-            log(f"Logged {version} to MLflow at {tracking_uri}")
+            log_to_mlflow_rest(tracking_uri, version, record, metadata=metadata)
         except Exception as error:
             log(f"MLflow logging skipped/failed: {error}")
     log(f"Experiment record written to {out_path}")

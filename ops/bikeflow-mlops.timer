@@ -1,0 +1,9 @@
+[Unit]
+Description=Run BikeFlow monthly label/outcome evaluation daily at 05:30 UTC
+
+[Timer]
+OnCalendar=*-*-* 05:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

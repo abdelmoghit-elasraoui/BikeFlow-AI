@@ -81,8 +81,14 @@ def extend_targets(
     month_tags = sorted(month_tags)
     log(f"Incremental: will rewrite months {month_tags}")
 
+    # The partition being extended is the new archive's own month: previous
+    # builds can contain spillover windows in that month created by the prior
+    # archive's late trips (e.g. November trips ending on 1 December).
+    new_year, new_month = int(str(month_tag)[:4]), int(str(month_tag)[4:6])
     for horizon in (30, 60):
-        old_month_dir = previous_dir / f"targets_{horizon}min" / "year=2026" / "month=11"
+        old_month_dir = (
+            previous_dir / f"targets_{horizon}min" / f"year={new_year}" / f"month={new_month:02d}"
+        )
         old_dep = old_arr = None
         if old_month_dir.is_dir():
             old = pd.concat(
@@ -116,7 +122,7 @@ def extend_targets(
                 shutil.rmtree(part_dir)
             dep_frame = events[(horizon, "dep")]
             arr_frame = events[(horizon, "arr")]
-            if year == 2026 and month == 11:
+            if year == new_year and month == new_month:
                 if old_dep is not None and not old_dep.empty:
                     dep_frame = (
                         pd.concat([old_dep, dep_frame], ignore_index=True)
@@ -141,7 +147,10 @@ def extend_targets(
             log(f"Incremental: wrote {horizon}min {year}-{month:02d} in {files} files")
     # Keep the previous baseline file untouched; refresh manifest metadata.
     manifest["limitations"] = manifest.get("limitations", [])
-    manifest["extended_with"] = [month_tag]
+    extended = list(manifest.get("extended_with") or [])
+    if str(month_tag) not in extended:
+        extended.append(str(month_tag))
+    manifest["extended_with"] = extended
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     log(f"Incremental: manifest written to {manifest_path}")
     return manifest

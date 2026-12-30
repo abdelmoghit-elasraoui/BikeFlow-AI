@@ -1,0 +1,52 @@
+# Full-stack Compose verification — 30 December 2026
+
+Command:
+
+    COMPOSE_ENV_FILE=/private/var/folders/1t/_1jh8mm54sb6lr_frh_w32v00000gn/T/opencode/bikeflow-compose.env ops/verify-compose.sh --keep
+
+Result: exit 0, "Full-stack Compose verification passed" at 08:43:52 UTC (+229.0s after validation start; image build used cached layers after the first build).
+
+Verified services (from `docker compose ps` during run):
+
+- bikeflow-postgres-1  postgres:18-alpine — healthy
+- bikeflow-api-1       bikeflow-ai:compose — healthy, `127.0.0.1:8000`
+- bikeflow-collector-1 bikeflow-ai:compose — up
+- bikeflow-weather-1   bikeflow-ai:compose — up
+- bikeflow-prune-1     bikeflow-ai:compose — up
+- bikeflow-mlflow-1    ghcr.io/mlflow/mlflow:v2.16.2 — up, `127.0.0.1:5000`
+- bikeflow-airflow-1   bikeflow-airflow — up, `127.0.0.1:8080`
+
+HTTP/API checks:
+
+- `GET /health` -> `{"status":"ok","model_version":"v5","has_snapshot":true,"model_fallback":false,"storage":"postgres","auth_enabled":false}`
+- `GET /dashboard/` -> HTTP 200
+- MLflow `/api/2.0/mlflow/experiments/search?max_results=10` -> HTTP 200
+- Airflow `/health` -> HTTP 200
+
+MLflow REST logging (through API container):
+
+- `bikeflow log-experiment --version v5 --models /app/data/models --out-dir /tmp/mlflow-smoke --mlflow-uri http://mlflow:5000`
+- Log: `Logged v5 to MLflow at http://mlflow:5000 (run_id=3006394e596f46e483995ff21a18b011)`
+- MLflow experiment `bikeflow` created/resolved (`mlflow_experiment_id=1`)
+
+Trainer profile (`--profile jobs`, `mlops-cycle` smoke):
+
+- `Mlops: targets=/app/data/processed/v3 latest_month=202611; checking https://s3.amazonaws.com/tripdata/202612-citibike-tripdata.zip`
+- `Mlops: no new monthly trip archive for 202612 yet`
+- `Mlops: evaluate done: fresh_labels=False, drift=unknown, retrain_required=False, state=/app/data/mlops/state.json`
+- `Mlops: retrain not triggered (no fresh labels and no drift alert)` — exit 0
+
+Airflow DAGs and task execution:
+
+- `bikeflow_daily | /opt/airflow/dags/bikeflow_daily.py | airflow | True`
+- `bikeflow_mlops | /opt/airflow/dags/bikeflow_mlops.py | airflow | True`
+- `airflow tasks test bikeflow_mlops mlops_evaluate_outcomes 2026-12-30` -> task SUCCESS
+- `airflow tasks test bikeflow_mlops mlops_retrain_and_promotion_gate 2026-12-30` -> task SUCCESS, `Mlops: retrain not triggered (no fresh labels and no drift alert)`
+
+Notes/fixes found by this verification:
+
+- Postgres 18 image requires mounting at `/var/lib/postgresql` (not `/var/lib/postgresql/data`); Compose fixed.
+- Airflow standalone with SQLite metadata uses `SequentialExecutor` (LocalExecutor requires a real DB); Compose fixed.
+- Non-API services built from the API image needed `healthcheck: disable: true` so their container status is not tied to the API `/health` endpoint.
+
+Full log: `data/logs/verify_compose.log` (local, gitignored).

@@ -1105,3 +1105,36 @@ Full numbers and limitations: `reports/session-8/REPORT.md`. Tests: 77 passed,
   `promotion-gate`) with versioned experiment records/optional MLflow logging
   and promotion gate comparisons on identical chronological rows; accepted and
   rejected candidates demonstrated in `reports/sprint4/`.
+
+### 11.8 MLOps loop, MLflow and full-stack Compose verification (30 December 2026)
+
+- **Scheduled label/outcome evaluation:** `bikeflow mlops-cycle --evaluate-only`
+  checks S3 for the next monthly trip archive, downloads/extends targets
+  automatically when it appears, evaluates the active model on the new labels,
+  matches stored prediction rows to the new trip outcomes, reads
+  `drift_latest.json`, and writes `data/mlops/state.json` with
+  `fresh_labels`, `drift_status`, `monitoring_warrants_retrain` and
+  `retrain_required`. Production VPS runs this lightweight task daily at 05:30
+  UTC via `ops/bikeflow-mlops.service/.timer`.
+- **Triggered retraining and promotion gate:** `bikeflow mlops-cycle
+  --skip-evaluate` (Compose `trainer` profile and the `bikeflow_mlops` Airflow
+  DAG) conditionally trains the next candidate with the selected
+  `no_holiday_tuned` recipe + calibrated Poisson, writes an experiment record,
+  runs the identical-row forecast promotion gate (and risk gate when report
+  files are supplied), and never bypasses the gate on drift alone. Activation
+  requires explicit `--activate-if-accepted`.
+- **MLflow and accepted lightweight registry:** versioned JSON experiment
+  records (`reports/experiments/<v>.json`) plus PostgreSQL/SQLite
+  `evaluations` rows are the accepted lightweight production implementation for
+  the 3 GB VPS. The optional Compose `mlflow` profile is real MLflow tracking:
+  `bikeflow log-experiment --version v5 --mlflow-uri http://127.0.0.1:5000`
+  (or `http://mlflow:5000` in Compose) logs params, metrics, tags and artifact
+  SHA-256 tags through MLflow's REST API without needing the MLflow Python
+  client.
+- **Production orchestration choice:** production remains systemd because the
+  VPS has 2 vCPU / 3 GB RAM; full training, Airflow and MLflow run through the
+  packaged Compose profiles on a larger host. `ops/verify-compose.sh` validates
+  the full stack locally (postgres, api, collector, weather, prune, trainer,
+  MLflow, Airflow) and executes the MLOps Airflow tasks.
+- **Evidence:** `reports/mlops/REPORT.md` and
+  `reports/mlops/COMPOSE_VERIFICATION.txt`.

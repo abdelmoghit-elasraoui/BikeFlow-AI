@@ -333,3 +333,72 @@ restarts services and verifies `/health`/`/dashboard/` using repository secrets
 frontend and Python runtime; `docker-compose.yml` defines postgres, api,
 collector, weather, prune, trainer (profile `jobs`), and optional MLflow/Airflow
 (profile `mlops`, Airflow image built from `docker/airflow.Dockerfile`).
+
+## MLOps loop, MLflow and Compose profiles
+
+### Production systemd schedule (lightweight)
+
+Production remains on systemd rather than the heavy Compose/Airflow/MLflow
+profiles: the VPS has 2 vCPU / 3 GB RAM, so full LightGBM candidate training
+and Airflow/MLflow would risk memory pressure and compete with the live API and
+collector. The lightweight VPS job runs label checks, target extension,
+outcome evaluation and the retrain trigger:
+
+```bash
+cp ops/bikeflow-mlops.service ops/bikeflow-mlops.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now bikeflow-mlops.timer
+systemctl start bikeflow-mlops.service
+cat /srv/bikeflow/data/mlops/state.json
+```
+
+Prerequisites on the VPS: the latest processed targets (currently
+`/srv/bikeflow/data/processed/v3`), weather cache
+`/srv/bikeflow/data/raw/weather_ext`, station mapping
+`/srv/bikeflow/reports/first-session/station_mapping.csv`, models and
+`/srv/bikeflow/data/active_model`. Outputs go under
+`/srv/bikeflow/data/mlops/` (state, evaluation JSON reports) and the
+PostgreSQL `evaluations` table.
+
+`bikeflow mlops-cycle --evaluate-only` runs daily at 05:30 UTC after the drift
+timer. It checks S3 for the next monthly `YYYYMM-citibike-tripdata.zip`; when
+available it downloads it, extends targets to the next `vN`, fetches needed
+weather months, evaluates the active model on the new labels, matches stored
+predictions to new trip labels, and records `fresh_labels`,
+`drift_status`, `monitoring_warrants_retrain` and `retrain_required` in state.
+When no new labels exist it is a cheap no-op apart from the S3 HEAD check.
+
+### Retraining trigger and promotion gate
+
+Candidate training and promotion-gate execution run on a host with enough RAM
+using the same CLI: `bikeflow mlops-cycle --skip-evaluate` reads the state and
+only trains when `retrain_required` is true (fresh labels or a drift alert).
+It trains the validated `no_holiday_tuned` recipe with calibrated Poisson,
+writes an experiment record, runs the identical-row forecast gate (and optional
+risk gate files), and only activates the model if `--activate-if-accepted` is
+explicitly passed. Drift alone never bypasses the promotion gate.
+
+The Compose `trainer` profile (`--profile jobs`) runs this command, and the
+`bikeflow_mlops` Airflow DAG (`--profile mlops`) runs the evaluation task then
+the conditional retrain/promotion-gate task daily. Verify the full stack
+locally with a populated `data/` tree and a `.env.docker` file:
+
+```bash
+COMPOSE_ENV_FILE=.env.docker ops/verify-compose.sh
+```
+
+It validates Compose, builds the API and Airflow images, starts postgres, API,
+collector, weather, prune, MLflow and Airflow, checks health/dashboard/MLflow/
+Airflow endpoints, logs an MLflow experiment through the API container, runs
+the trainer profile smoke and executes the MLOps Airflow tasks.
+
+### MLflow and accepted lightweight registry
+
+The primary production experiment registry is the versioned JSON files in
+`reports/experiments/<version>.json` plus PostgreSQL/SQLite `evaluations` rows
+(this is the **accepted lightweight implementation** for the 3 GB VPS). The
+Compose `mlflow` profile adds optional real MLflow tracking:
+`bikeflow log-experiment --version v5 --mlflow-uri http://127.0.0.1:5000`
+(inside Compose use `http://mlflow:5000`) logs params, metrics, tags and
+artifact SHA-256 tags via MLflow's REST API without requiring the MLflow Python
+client. The REST logger was verified end-to-end against the Compose MLflow
+server.

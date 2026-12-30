@@ -1,0 +1,14 @@
+[Unit]
+Description=BikeFlow monthly label check, outcome evaluation and retrain trigger
+Documentation=file:/srv/bikeflow/ops/ubuntu-host.md
+After=network-online.target postgresql.service bikeflow-drift.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=bikeflow
+Group=bikeflow
+WorkingDirectory=/srv/bikeflow
+Environment=BIKEFLOW_DATA_DIR=/srv/bikeflow/data
+EnvironmentFile=-/etc/bikeflow.env
+ExecStart=/srv/bikeflow/.venv/bin/bikeflow --data-dir /srv/bikeflow/data mlops-cycle --evaluate-only --models /srv/bikeflow/data/models --mapping /srv/bikeflow/reports/first-session/station_mapping.csv --weather-cache /srv/bikeflow/data/raw/weather_ext --archive-dir /srv/bikeflow/data/raw/trips --reports-dir /srv/bikeflow/data/mlops/reports --state-out /srv/bikeflow/data/mlops/state.json
