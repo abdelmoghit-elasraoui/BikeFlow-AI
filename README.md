@@ -7,8 +7,8 @@ authenticated FastAPI API and React/Leaflet dispatcher dashboard.
 
 - **Repository:** `abdelmoghit-elasraoui/BikeFlow-AI`
 - **Public dashboard (Cloudflare quick tunnel, ephemeral):** https://ward-bargain-enabled-repeated.trycloudflare.com/dashboard/
-- **Current production model:** `v5` (`data/active_model` on VPS)
-- **Current status:** Sprints 1–4 complete and deployed; forecast/risk separation, v6/v7 evaluation, scheduled MLOps loop, MLflow REST logging and full-stack Compose verification completed on 30 December 2026.
+- **Current production model:** `v8` (`v5` flow model + calibrated failure-risk bundle; `data/active_model` on VPS)
+- **Current status:** Sprints 1–4 complete and deployed; forecast/risk separation, v6/v7 evaluation, scheduled MLOps loop, MLflow REST logging, full-stack Compose verification and v8 failure-risk bundle accepted by a 14-day real-snapshot gate and activated on 30 December 2026.
 
 ## Current status
 
@@ -18,7 +18,8 @@ authenticated FastAPI API and React/Leaflet dispatcher dashboard.
 | Sprint 2 — 13-month data/weather, models v2–v5, PostgreSQL, React dashboard/replay, live correction | Complete |
 | Sprint 3 — robustness, JWT auth/roles, validation/rate limits, warning/inventory/lead-time evaluation | Complete and deployed |
 | Sprint 4 — Docker/Compose, GitHub Actions CI/CD, public tunnel, live tile proxy, backups, drift, promotion gate, rollback | Complete and deployed |
-| Post-Sprint-4 — forecast/risk separation, calibrated Poisson, rolling evaluation, v6/v7 candidates | Complete; v5 remains production (v6/v7 rejected by gate) |
+| Post-Sprint-4 — forecast/risk separation, calibrated Poisson, rolling evaluation, v6/v7 candidates | Complete; v6/v7 rejected by forecast gate |
+| v8 failure risk — calibrated 30/60 min new-empty/full models, 4h outage severity, queue split, 14-day gate | Accepted and deployed (`v5` flow + failure bundle) |
 | MLOps loop — monthly label check, outcome matching, triggered retrain + promotion gate, MLflow REST, Airflow/Compose profiles | Complete |
 | December 2026 final labels / 15-month v4 retrain | Pending archive release (expected mid-January 2027) |
 
@@ -70,13 +71,19 @@ Model history (all comparisons on chronological held-out rows against the histor
 | `v2` | 13 months, L1 objective, per-key mean offset | first full-history model |
 | `v3` | + 15 hourly weather features | 60m gap closed |
 | `v4` | holidays, station context, median offset, calibration | 60m improved further |
-| `v5` | 1,200 trees; **deployed production** | 30m dep/arr `0.8659/0.8615` vs baseline `0.8958/0.8974`; 60m `1.3892/1.3941` vs `1.4682/1.4763` |
+| `v5` | 1,200 trees; flow model kept inside **v8** | 30m dep/arr `0.8659/0.8615` vs baseline `0.8958/0.8974`; 60m `1.3892/1.3941` vs `1.4682/1.4763` |
 | `v6` | 14 months (`v3`), busy shrinkage, Poisson decision models | rejected by gate |
 | `v7` | no-holiday tuned 2,000-tree candidate + calibrated Poisson + live corrections | rejected narrowly by forecast gate; risk gate accepted on Nov sample; local artifacts only |
+| `v8` | `v5` flow + six calibrated failure classifiers (30/60 min empty/full/any) + 4h outage severity, 85 snapshot/live/e-bike/history/context/calendar/weather features | **deployed**; 14-day VPS held-out gate accepted: P@20 `0.528/0.633` vs boundary `0.445/0.533`, calibration bias `+0.001/-0.001` |
 
 - **Point forecast:** L1 median model is the dispatcher-facing forecast and the forecast MAE gate metric.
 - **Risk layer:** calibrated Poisson mean rates (validation-only mean-ratio scale) drive `p_empty`,
   `p_full`, expected blocked trips, capacity targets and move quantities.
+- **Failure-risk layer (v8):** separate calibrated LightGBM bundle scores currently working stations for
+  `new_empty`, `new_full` and `new_any` at 30/60 min plus `expected_outage_minutes_4h`. The queue separates
+  `about_to_fail` working stations from `already_failed` stations; `/health` exposes
+  `failure_model_loaded`. Promotion requires a 14-day held-out gate (P@20 ≥0.40, ≥+5pp over
+  closest-to-boundary, |calibration bias| ≤0.03 at both horizons).
 - **Live-state correction:** additive model on L1 forecast, trained on archived GBFS snapshot/trip
   overlap; enabled only when validation improvement ≥0.5% and ≥50% windows improved.
 - **Promotion gate:** identical-row recent chronological validation; requires overall improvement, no
@@ -91,7 +98,7 @@ Model history (all comparisons on chronological held-out rows against the histor
   PBKDF2-HMAC-SHA256 password hashes (260k iterations), fail-closed env configuration, no secrets in Git.
 - Per-client rate limits: 120/min API, 10/min `/auth/token`, separate `/tiles` bucket; input validation;
   security headers; explicit fallback/unavailable behaviour; feed/weather validation.
-- Reproducible tests: `uv run pytest -q` — **114 passed, 7 skipped** (Postgres-env store tests);
+- Reproducible tests: `uv run pytest -q` — **120 passed, 7 skipped** (Postgres-env store tests);
   `uv run ruff check src tests` and `uv run ruff format --check src tests` pass.
 - Full security documentation is maintained locally in `security.md`; deployment controls are documented
   in `ops/ubuntu-host.md`.
@@ -136,7 +143,20 @@ uv run bikeflow weather-fetch --start 2025-10-01 --end 2026-12-31 --cache data/r
 # Train current production recipe (v5)
 uv run bikeflow train --version v5 --targets data/processed/v2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 --feature-groups calendar weather holiday station --weather-cache data/raw/weather_ext --offset median --trees 1200
 
-# Full details and v7 recipe: docs/PROJECT_GUIDE.md, reports/v7/REPORT.md
+# v8 failure-risk bundle (keeps v5 flow artifacts; real raw snapshots only)
+uv run bikeflow --data-dir data failure-train --models data/models --version v8 \
+  --base-flow-version v5 --start "2026-11-10 00:00" --end "2026-11-10 15:45" \
+  --issue-step 15 --weather-cache data/raw/weather_ext
+
+# Multi-week evaluation with bounded memory (one day at a time on the VPS)
+uv run bikeflow --data-dir data failure-eval --models data/models --version v8 \
+  --start "2026-11-12 00:00" --end "2026-11-26 00:00" --issue-step 15 \
+  --weather-cache data/raw/weather_ext --chunk-days 1 \
+  --out reports/v8/failure_eval_multiday_nov12_nov25.json
+uv run bikeflow failure-gate --report-file reports/v8/failure_eval_multiday_nov12_nov25.json \
+  --out reports/v8/failure_gate.json
+
+# Full details: docs/PROJECT_GUIDE.md, reports/v7/REPORT.md, reports/v8/REPORT.md
 ```
 
 ## MLOps loop
@@ -185,6 +205,8 @@ uv run bikeflow train --version v5 --targets data/processed/v2 --months 202510 2
   modelling/session evidence.
 - `reports/v7/REPORT.md` — forecast/risk separation, rolling evaluation, v6/v7 results and live
   correction.
+- `reports/v8/REPORT.md` — v8 failure-risk models, 14-day VPS held-out gate, local holdout, duration
+  severity and serving/deployment evidence.
 - `reports/mlops/REPORT.md`, `reports/mlops/COMPOSE_VERIFICATION.txt` — MLOps loop, MLflow and
   full-stack Compose verification.
 - `ops/ubuntu-host.md` — VPS operations and runbooks.
@@ -193,7 +215,9 @@ uv run bikeflow train --version v5 --targets data/processed/v2 --months 202510 2
 
 - December 2026 trip archive is not published yet (expected mid-January 2027); final 15-month `v4`
   candidate and untouched December risk gate await it.
-- `v6` and `v7` were rejected by the forecast gate; production stays `v5`.
-- Quick tunnel URL is ephemeral; raw GBFS archive off-host backup awaits object-storage credentials;
-  direct shortage-risk classifier remains conditional on sufficient history.
+- `v6` and `v7` were rejected by the forecast gate; production keeps the `v5` flow recipe inside `v8`.
+- v8 failure models were trained on the available local raw window (10 Nov morning) and validated on
+  14 held-out VPS days (12–25 Nov); scheduled failure-bundle retraining over a wider snapshot window is
+  a follow-up. Serving horizons are 30/60 min; archived warning lead-time evaluation still covers 120 min.
+- Quick tunnel URL is ephemeral; raw GBFS archive off-host backup awaits object-storage credentials.
 - Local-only detailed reports: `full_report_sp123.md`, `full_project_report.md`, `security.md`.

@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .auth import AuthManager, RateLimiter
+from .failure import load_failure_bundle, predict_failure_frame, recent_serving_frame
 from .features import build as build_feature_groups
 from .gbfs import utc_now
 from .live import CORRECTION_FEATURES, serving_features
@@ -151,6 +152,11 @@ def _read_poll(data_dir, poll):
         state["latitude"] = info.get("lat")
         state["longitude"] = info.get("lon")
         state["name"] = info.get("name")
+        state["station_type"] = info.get("station_type")
+        state["num_ebikes_available"] = int(state.get("num_ebikes_available") or 0)
+        state["num_bikes_disabled"] = int(state.get("num_bikes_disabled") or 0)
+        state["num_docks_disabled"] = int(state.get("num_docks_disabled") or 0)
+        state["eightd_has_available_keys"] = bool(state.get("eightd_has_available_keys"))
     return {"poll_id": poll["id"], "retrieved_at": poll["retrieved_at"]}, states
 
 
@@ -230,6 +236,11 @@ def create_app(
     admin_dependency = auth_manager.require_admin
     models = load_models(models_dir)
     metadata = json.loads((models_dir / "metadata.json").read_text())
+    try:
+        failure_bundle = load_failure_bundle(models_dir)
+    except Exception as error:
+        LOGGER.warning("Could not load failure model bundle: %s", error)
+        failure_bundle = None
     station_codes = metadata.get("station_codes", {})
     model_features = metadata.get("feature_columns") or feature_columns()
     calibration = metadata.get("calibration", {})
@@ -339,12 +350,47 @@ def create_app(
     app.state.decision_calibrations = decision_calibrations
     app.state.base_tables = base_tables
     app.state.live_models = live_models
+    app.state.failure_bundle = failure_bundle
     app.state.auth = auth_manager
     app.state.tile_proxy = tile_proxy
     app.state.rate_limit_per_minute = api_limit
     cache = {}
     raw_cache = {}
     history_cache = {}
+    failure_cache = {}
+    failure_cache_lock = threading.Lock()
+
+    def failure_predictions_for(snapshot, horizon, weather=None):
+        if failure_bundle is None:
+            return None
+        key = snapshot.get("poll_id")
+        with failure_cache_lock:
+            if key in failure_cache:
+                cached = failure_cache[key]
+                return cached["by_horizon"].get(int(horizon)) if cached else None
+        try:
+            frame, _, _ = recent_serving_frame(
+                data_dir, metadata, end_time=snapshot["retrieved_at"], weather=weather
+            )
+            by_horizon = {}
+            codes = frame["station_code"].to_numpy()
+            for candidate in failure_bundle["metadata"].get("horizons", [30, 60]):
+                raw_predictions = predict_failure_frame(frame, failure_bundle, int(candidate))
+                by_code = {}
+                for position, code in enumerate(codes):
+                    by_code[int(code)] = {
+                        name: float(values[position]) for name, values in raw_predictions.items()
+                    }
+                by_horizon[int(candidate)] = {"by_code": by_code}
+            output = {"by_horizon": by_horizon}
+        except Exception as error:
+            LOGGER.warning("Failure model inference failed: %s", error)
+            output = None
+        with failure_cache_lock:
+            if len(failure_cache) > 16:
+                failure_cache.pop(next(iter(failure_cache)))
+            failure_cache[key] = output
+        return output["by_horizon"].get(int(horizon)) if output else None
 
     def cached_states(poll):
         """Station state for a poll file, cached for replay and history reads."""
@@ -499,6 +545,7 @@ def create_app(
         scoring_arr = [max(0.0, float(value)) for value in scoring_predictions["arrivals"]]
         states_list = [stations.get(station_id, {}) for station_id in station_ids]
         assessments = assess_stations(states_list, scoring_dep, scoring_arr)
+        failure_map = failure_predictions_for(snapshot, horizon, weather=weather)
         for station_id, dep, arr, scoring_d, scoring_a, state, assessment in zip(
             station_ids,
             dep_values,
@@ -510,10 +557,42 @@ def create_app(
         ):
             bikes = assessment["bikes"]
             docks = assessment["docks"]
+            capacity = assessment["capacity"] or (bikes + docks)
             expected_bikes = max(0.0, bikes + arr - dep)
             expected_docks = max(0.0, docks + dep - arr)
             recommendation = assessment["recommendation"]
             risk = assessment["risk_score"]
+            already_empty = bikes == 0
+            already_full = docks == 0
+            working = bikes > 0 and docks > 0 and assessment["state"] != "unavailable"
+            if not working:
+                queue_bucket = "already_failed"
+                p_new_empty = p_new_full = p_new_any = outage = None
+                failure_priority = round(risk + assessment["imbalance_ratio"], 4)
+                failure_fallback = failure_bundle is None
+            else:
+                queue_bucket = "about_to_fail"
+                code = station_codes.get(station_id)
+                entry = (
+                    failure_map["by_code"].get(int(code))
+                    if failure_map is not None and code is not None
+                    else None
+                )
+                if entry is not None:
+                    p_new_empty = entry.get("new_empty")
+                    p_new_full = entry.get("new_full")
+                    p_new_any = entry.get("new_any")
+                    outage = entry.get("outage_minutes_4h")
+                    failure_priority = float(p_new_any or 0.0)
+                    failure_fallback = False
+                else:
+                    p_new_empty = p_new_full = p_new_any = outage = None
+                    min_ratio = min(
+                        bikes / capacity if capacity else 0.0,
+                        docks / capacity if capacity else 0.0,
+                    )
+                    failure_priority = round(1.0 - min_ratio, 4)
+                    failure_fallback = True
             rows.append(
                 (
                     issued,
@@ -529,6 +608,11 @@ def create_app(
                     expected_bikes,
                     expected_docks,
                     assessment["state"],
+                    p_new_empty,
+                    p_new_full,
+                    p_new_any,
+                    failure_priority,
+                    outage,
                 )
             )
             results.append(
@@ -547,6 +631,8 @@ def create_app(
                     "decision_arrivals": round(scoring_a, 4),
                     "current_bikes": bikes,
                     "current_docks": docks,
+                    "capacity": assessment["capacity"],
+                    "current_ebikes": int(state.get("num_ebikes_available", 0) or 0),
                     "expected_bikes_after": round(expected_bikes, 2),
                     "expected_docks_after": round(expected_docks, 2),
                     "risk_score": round(risk, 4),
@@ -560,11 +646,20 @@ def create_app(
                     "priority_score": round(assessment["priority_score"], 4),
                     "recommendation": recommendation,
                     "state": assessment["state"],
+                    "queue_bucket": queue_bucket,
+                    "already_failed": queue_bucket == "already_failed",
+                    "already_empty": bool(already_empty),
+                    "already_full": bool(already_full),
+                    "p_new_empty": round(p_new_empty, 4) if p_new_empty is not None else None,
+                    "p_new_full": round(p_new_full, 4) if p_new_full is not None else None,
+                    "p_new_any": round(p_new_any, 4) if p_new_any is not None else None,
+                    "failure_priority": round(failure_priority, 4),
+                    "expected_outage_minutes_4h": round(outage, 1) if outage is not None else None,
+                    "failure_model_fallback": failure_fallback,
                     "model_fallback": used_fallback,
                     "name": state.get("name"),
                     "latitude": state.get("latitude"),
                     "longitude": state.get("longitude"),
-                    "capacity": assessment["capacity"],
                 }
             )
         if log:
@@ -625,6 +720,7 @@ def create_app(
                 for flow in ("departures", "arrivals")
             },
             "decision_models_loaded": sorted(f"{h}min_{flow}" for (h, flow) in decision_models),
+            "failure_model_loaded": failure_bundle is not None,
             "live_correction_enabled": sorted(f"{h}min_{flow}" for (h, flow) in live_models),
             "auth_enabled": bool(auth_manager.enabled),
             "rate_limit_per_minute": api_limit,
@@ -659,6 +755,7 @@ def create_app(
             "dataset_hash": metadata["dataset_hash"],
             "has_snapshot": snapshot is not None,
             "model_fallback": any(model is None for model in models.values()),
+            "failure_model_loaded": failure_bundle is not None,
             "storage": store.backend,
             "auth_enabled": bool(auth_manager.enabled),
         }
@@ -737,13 +834,32 @@ def create_app(
         target = pd.Timestamp.now(tz="UTC").ceil(f"{horizon}min").isoformat()
         log = not store.window_logged(target, horizon, metadata["version"])
         scored = score_batch(candidates, horizon, snapshot, rows, log=log)
-        scored.sort(key=lambda item: (item["priority_score"], item["risk_score"]), reverse=True)
+        already_failed = [item for item in scored if item["queue_bucket"] == "already_failed"]
+        working = [item for item in scored if item["queue_bucket"] != "already_failed"]
+        already_failed.sort(
+            key=lambda item: (item["risk_score"], item["imbalance_ratio"]), reverse=True
+        )
+        if failure_bundle is not None:
+            working.sort(
+                key=lambda item: (
+                    item.get("p_new_any") or 0.0,
+                    item.get("expected_outage_minutes_4h") or 0.0,
+                    item.get("risk_score") or 0.0,
+                ),
+                reverse=True,
+            )
+        else:
+            working.sort(
+                key=lambda item: (item["failure_priority"], item["risk_score"]), reverse=True
+            )
         return {
             "snapshot": snapshot,
             "model_version": metadata["version"],
             "model_fallback": any(item["model_fallback"] for item in scored),
+            "failure_model_loaded": failure_bundle is not None,
             "horizon_min": horizon,
-            "queue": scored[:limit],
+            "queue": working[:limit],
+            "already_failed": already_failed[:limit],
         }
 
     @app.get("/map", dependencies=[Depends(operator_dependency)])
@@ -763,6 +879,7 @@ def create_app(
             "snapshot": snapshot,
             "model_version": metadata["version"],
             "model_fallback": any(item["model_fallback"] for item in scored),
+            "failure_model_loaded": failure_bundle is not None,
             "horizon_min": horizon,
             "stations": scored,
         }

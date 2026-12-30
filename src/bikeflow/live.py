@@ -62,12 +62,23 @@ def poll_timestamp(path):
 def list_polls(data_dir, start, end):
     """Poll files in [start, end), sorted by timestamp."""
     root = Path(data_dir) / "raw" / "gbfs"
-    first, last = pd.Timestamp(start).date(), pd.Timestamp(end).date()
+    start_ts = pd.Timestamp(start)
+    start_ts = (
+        start_ts.tz_localize("UTC") if start_ts.tzinfo is None else start_ts.tz_convert("UTC")
+    )
+    end_ts = pd.Timestamp(end)
+    end_ts = end_ts.tz_localize("UTC") if end_ts.tzinfo is None else end_ts.tz_convert("UTC")
+    if end_ts <= start_ts:
+        return []
+    last_day = (end_ts - pd.Timedelta(microseconds=1)).date()
     polls = []
-    for day in pd.date_range(first, last, freq="D", inclusive="left"):
+    for day in pd.date_range(start_ts.date(), last_day, freq="D"):
         directory = root / f"{day.year:04d}" / f"{day.month:02d}" / f"{day.day:02d}"
         if directory.is_dir():
-            polls.extend((poll_timestamp(p), p) for p in directory.glob("*.json.gz"))
+            for path in directory.glob("*.json.gz"):
+                stamp = poll_timestamp(path)
+                if start_ts <= stamp < end_ts:
+                    polls.append((stamp, path))
     polls.sort(key=lambda item: item[0])
     return polls
 
