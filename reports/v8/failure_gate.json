@@ -1,0 +1,35 @@
+{
+  "generated_at": "2026-12-30T10:33:04.903245+00:00",
+  "accepted": true,
+  "horizons_complete": true,
+  "criteria": {
+    "min_top20_precision": 0.4,
+    "min_improvement_pp": 5.0,
+    "max_calibration_bias": 0.03,
+    "min_eval_days": 14
+  },
+  "checks": {
+    "30min": {
+      "precision_at_20": 0.5280047132757266,
+      "boundary_precision_at_20": 0.44473684210526315,
+      "improvement_pp": 8.326787117046347,
+      "calibration_bias": 0.001116175512942151,
+      "eval_days": 14,
+      "beats_boundary": true,
+      "meets_precision_bar": true,
+      "calibration_ok": true,
+      "enough_days": true
+    },
+    "60min": {
+      "precision_at_20": 0.6326787117046347,
+      "boundary_precision_at_20": 0.5327572663000786,
+      "improvement_pp": 9.992144540455616,
+      "calibration_bias": -0.0012629948670914715,
+      "eval_days": 14,
+      "beats_boundary": true,
+      "meets_precision_bar": true,
+      "calibration_ok": true,
+      "enough_days": true
+    }
+  }
+}

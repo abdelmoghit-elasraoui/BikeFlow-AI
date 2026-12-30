@@ -333,6 +333,56 @@ def main():
     mlops.add_argument("--active-risk-file", type=Path, default=None)
     mlops.add_argument("--activate-if-accepted", action="store_true")
 
+    f_train = sub.add_parser(
+        "failure-train", help="Train failure-risk models from raw GBFS snapshots"
+    )
+    f_train.add_argument("--models", type=Path, default=Path("data/models"))
+    f_train.add_argument("--version", default="v8")
+    f_train.add_argument("--base-flow-version", default="v5")
+    f_train.add_argument("--start", required=True)
+    f_train.add_argument("--end", required=True)
+    f_train.add_argument("--issue-step", type=int, default=15)
+    f_train.add_argument("--trees", type=int, default=150)
+    f_train.add_argument("--num-leaves", type=int, default=15)
+    f_train.add_argument("--min-child-samples", type=int, default=100)
+    f_train.add_argument("--train-fraction", type=float, default=0.85)
+    f_train.add_argument("--val-fraction", type=float, default=0.14)
+    f_train.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
+    f_train.add_argument("--dataset-out", type=Path, default=None)
+    f_train.add_argument("--max-polls", type=int, default=None)
+
+    f_eval = sub.add_parser(
+        "failure-eval", help="Evaluate failure-risk models and baselines on raw snapshots"
+    )
+    f_eval.add_argument("--models", type=Path, default=Path("data/models"))
+    f_eval.add_argument("--version", default="v8")
+    f_eval.add_argument("--start", required=True)
+    f_eval.add_argument("--end", required=True)
+    f_eval.add_argument("--issue-step", type=int, default=15)
+    f_eval.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
+    f_eval.add_argument("--out", type=Path, default=None)
+    f_eval.add_argument("--max-polls", type=int, default=None)
+    f_eval.add_argument(
+        "--chunk-days",
+        type=int,
+        default=None,
+        help="Evaluate one chunk of N calendar days at a time with history warmup",
+    )
+    f_eval.add_argument("--lookback-minutes", type=int, default=125)
+
+    f_gate = sub.add_parser(
+        "failure-gate", help="Gate failure-risk candidate vs closest-to-boundary baseline"
+    )
+    f_gate.add_argument("--report-file", type=Path, required=True)
+    f_gate.add_argument("--min-top20-precision", type=float, default=0.40)
+    f_gate.add_argument("--min-improvement-pp", type=float, default=5.0)
+    f_gate.add_argument("--max-calibration-bias", type=float, default=0.03)
+    f_gate.add_argument("--min-eval-days", type=int, default=14)
+    f_gate.add_argument("--out", type=Path, default=None)
+    f_gate.add_argument("--activate-if-accepted", action="store_true")
+    f_gate.add_argument("--models", type=Path, default=Path("data/models"))
+    f_gate.add_argument("--version", default="v8")
+
     serve = sub.add_parser("serve", help="Serve forecasts and the ranked queue")
     serve.add_argument("--version", default="v1")
     serve.add_argument("--models", type=Path, default=Path("data/models"))
@@ -739,6 +789,73 @@ def main():
             active_risk_file=args.active_risk_file,
             activate_if_accepted=args.activate_if_accepted,
         )
+        print(json.dumps(result, indent=2, default=str))
+    if args.command == "failure-train":
+        from .failure import build_failure_dataset, train_failure_models
+
+        metadata = json.loads((args.models / args.base_flow_version / "metadata.json").read_text())
+        dataset = build_failure_dataset(
+            args.data_dir,
+            metadata,
+            args.start,
+            args.end,
+            issue_step_minutes=args.issue_step,
+            weather_cache=args.weather_cache,
+            max_polls=args.max_polls,
+        )
+        if args.dataset_out is not None:
+            args.dataset_out.parent.mkdir(parents=True, exist_ok=True)
+            dataset.to_parquet(args.dataset_out, index=False)
+        result = train_failure_models(
+            dataset,
+            args.models,
+            version=args.version,
+            base_flow_version=args.base_flow_version,
+            train_fraction=args.train_fraction,
+            val_fraction=args.val_fraction,
+            trees=args.trees,
+            num_leaves=args.num_leaves,
+            min_child_samples=args.min_child_samples,
+        )
+        print(json.dumps(result, indent=2, default=str))
+    if args.command == "failure-eval":
+        from .failure import evaluate_failure_on_range
+
+        metadata = json.loads((args.models / args.version / "metadata.json").read_text())
+        result = evaluate_failure_on_range(
+            args.data_dir,
+            metadata,
+            args.start,
+            args.end,
+            args.models,
+            args.version,
+            issue_step_minutes=args.issue_step,
+            weather_cache=args.weather_cache,
+            out_path=args.out,
+            max_polls=args.max_polls,
+            chunk_days=args.chunk_days,
+            lookback_minutes=args.lookback_minutes,
+        )
+        print(json.dumps(result, indent=2, default=str))
+    if args.command == "failure-gate":
+        from .failure import failure_gate
+
+        report = json.loads(args.report_file.read_text())
+        result = failure_gate(
+            report,
+            min_top20_precision=args.min_top20_precision,
+            min_improvement_pp=args.min_improvement_pp,
+            max_calibration_bias=args.max_calibration_bias,
+            min_eval_days=args.min_eval_days,
+        )
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(result, indent=2, default=str) + "\n")
+        if result["accepted"] and args.activate_if_accepted:
+            import subprocess
+
+            script = Path(__file__).resolve().parents[2] / "ops" / "activate-model.sh"
+            subprocess.run([str(script), args.version], check=True)
         print(json.dumps(result, indent=2, default=str))
     if args.command == "serve":
         import uvicorn

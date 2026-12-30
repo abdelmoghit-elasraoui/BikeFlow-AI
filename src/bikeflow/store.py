@@ -42,6 +42,11 @@ PREDICTION_COLUMNS = (
     "expected_bikes",
     "expected_docks",
     "state",
+    "p_new_empty",
+    "p_new_full",
+    "p_new_any",
+    "failure_priority",
+    "expected_outage_minutes_4h",
 )
 POLL_COLUMNS = (
     "id",
@@ -85,7 +90,12 @@ CREATE TABLE IF NOT EXISTS predictions (
     recommendation TEXT,
     expected_bikes {real},
     expected_docks {real},
-    state TEXT
+    state TEXT,
+    p_new_empty {real},
+    p_new_full {real},
+    p_new_any {real},
+    failure_priority {real},
+    expected_outage_minutes_4h {real}
 )"""
 SQLITE_SCHEMA = (
     POLLS_SCHEMA,
@@ -122,8 +132,9 @@ PREDICTION_UNIQUE = (
 UPSERT_PREDICTION = """
 INSERT INTO predictions (issued_at, target_window_utc, horizon_min, station_id, model_version,
     snapshot_poll_id, departures, arrivals, warning_score, recommendation,
-    expected_bikes, expected_docks, state)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+    expected_bikes, expected_docks, state,
+    p_new_empty, p_new_full, p_new_any, failure_priority, expected_outage_minutes_4h)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(snapshot_poll_id, target_window_utc, horizon_min, station_id, model_version)
 DO UPDATE SET
     issued_at=excluded.issued_at,
@@ -133,7 +144,12 @@ DO UPDATE SET
     recommendation=excluded.recommendation,
     expected_bikes=excluded.expected_bikes,
     expected_docks=excluded.expected_docks,
-    state=excluded.state
+    state=excluded.state,
+    p_new_empty=excluded.p_new_empty,
+    p_new_full=excluded.p_new_full,
+    p_new_any=excluded.p_new_any,
+    failure_priority=excluded.failure_priority,
+    expected_outage_minutes_4h=excluded.expected_outage_minutes_4h
 """
 
 
@@ -259,6 +275,11 @@ class Store:
                     ("expected_bikes", "REAL"),
                     ("expected_docks", "REAL"),
                     ("state", "TEXT"),
+                    ("p_new_empty", "REAL"),
+                    ("p_new_full", "REAL"),
+                    ("p_new_any", "REAL"),
+                    ("failure_priority", "REAL"),
+                    ("expected_outage_minutes_4h", "REAL"),
                 ):
                     if name not in prediction_columns:
                         conn.execute(f"ALTER TABLE predictions ADD COLUMN {name} {kind}")
@@ -306,6 +327,11 @@ class Store:
                     ("expected_bikes", "DOUBLE PRECISION"),
                     ("expected_docks", "DOUBLE PRECISION"),
                     ("state", "TEXT"),
+                    ("p_new_empty", "DOUBLE PRECISION"),
+                    ("p_new_full", "DOUBLE PRECISION"),
+                    ("p_new_any", "DOUBLE PRECISION"),
+                    ("failure_priority", "DOUBLE PRECISION"),
+                    ("expected_outage_minutes_4h", "DOUBLE PRECISION"),
                 ):
                     if name not in existing:
                         conn.execute(f"ALTER TABLE predictions ADD COLUMN {name} {kind}")

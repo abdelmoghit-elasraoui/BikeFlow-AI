@@ -1,0 +1,1122 @@
+[10:14:44 UTC +    0.1s] Failure eval chunk: 2026-11-12T00:00:00+00:00..2026-11-13T00:00:00+00:00 (load 2026-11-11T21:55:00+00:00..2026-11-13T01:00:00+00:00)
+[10:15:02 UTC +   17.9s] Failure data: parsed 500/1,598 polls
+[10:15:20 UTC +   36.2s] Failure data: parsed 1,000/1,598 polls
+[10:15:38 UTC +   53.7s] Failure data: parsed 1,500/1,598 polls
+[10:15:42 UTC +   57.8s] Failure features: 1,598 polls, spacing 1.0 min, 98 issue times, 2,130 station codes
+[10:15:43 UTC +   59.3s] Features: calendar columns for 208,740 rows
+[10:15:43 UTC +   59.4s] Features: holidays 59,640 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:15:43 UTC +   59.4s] Weather: month 2026-11
+[10:15:43 UTC +   59.4s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:15:43 UTC +   59.5s] Weather: joined 208,740 windows, 0 without a forecast
+[10:15:43 UTC +   59.5s] Failure features: dataset 208,740 rows, 98 issue times, 178,821 working rows
+[10:15:49 UTC +   64.8s] Failure eval chunk done: 2026-11-12 30min rows=191,700 working=163,728 observed=163,727
+[10:15:54 UTC +   70.1s] Failure eval chunk done: 2026-11-12 60min rows=191,700 working=163,728 observed=163,727
+[10:15:54 UTC +   70.1s] Failure eval chunk: 2026-11-13T00:00:00+00:00..2026-11-14T00:00:00+00:00 (load 2026-11-12T21:55:00+00:00..2026-11-14T01:00:00+00:00)
+[10:16:12 UTC +   88.4s] Failure data: parsed 500/1,626 polls
+[10:16:30 UTC +  106.5s] Failure data: parsed 1,000/1,626 polls
+[10:16:49 UTC +  124.7s] Failure data: parsed 1,500/1,626 polls
+[10:16:54 UTC +  129.5s] Failure features: 1,626 polls, spacing 1.0 min, 98 issue times, 2,130 station codes
+[10:16:55 UTC +  131.0s] Features: calendar columns for 208,740 rows
+[10:16:55 UTC +  131.1s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:16:55 UTC +  131.1s] Weather: month 2026-11
+[10:16:55 UTC +  131.1s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:16:55 UTC +  131.1s] Weather: joined 208,740 windows, 0 without a forecast
+[10:16:55 UTC +  131.1s] Failure features: dataset 208,740 rows, 98 issue times, 184,116 working rows
+[10:17:00 UTC +  136.3s] Failure eval chunk done: 2026-11-13 30min rows=191,700 working=169,021 observed=169,019
+[10:17:06 UTC +  141.7s] Failure eval chunk done: 2026-11-13 60min rows=191,700 working=169,021 observed=169,019
+[10:17:06 UTC +  141.7s] Failure eval chunk: 2026-11-14T00:00:00+00:00..2026-11-15T00:00:00+00:00 (load 2026-11-13T21:55:00+00:00..2026-11-15T01:00:00+00:00)
+[10:17:23 UTC +  159.4s] Failure data: parsed 500/1,625 polls
+[10:17:40 UTC +  176.5s] Failure data: parsed 1,000/1,625 polls
+[10:17:58 UTC +  194.2s] Failure data: parsed 1,500/1,625 polls
+[10:18:03 UTC +  199.4s] Failure features: 1,625 polls, spacing 1.0 min, 98 issue times, 2,130 station codes
+[10:18:05 UTC +  200.9s] Features: calendar columns for 208,740 rows
+[10:18:05 UTC +  201.0s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:18:05 UTC +  201.0s] Weather: month 2026-11
+[10:18:05 UTC +  201.0s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:18:05 UTC +  201.1s] Weather: joined 208,740 windows, 0 without a forecast
+[10:18:05 UTC +  201.1s] Failure features: dataset 208,740 rows, 98 issue times, 182,564 working rows
+[10:18:10 UTC +  206.5s] Failure eval chunk done: 2026-11-14 30min rows=191,700 working=167,582 observed=167,580
+[10:18:16 UTC +  211.6s] Failure eval chunk done: 2026-11-14 60min rows=191,700 working=167,582 observed=167,580
+[10:18:16 UTC +  211.6s] Failure eval chunk: 2026-11-15T00:00:00+00:00..2026-11-16T00:00:00+00:00 (load 2026-11-14T21:55:00+00:00..2026-11-16T01:00:00+00:00)
+[10:18:33 UTC +  229.2s] Failure data: parsed 500/1,625 polls
+[10:18:51 UTC +  246.9s] Failure data: parsed 1,000/1,625 polls
+[10:19:08 UTC +  264.5s] Failure data: parsed 1,500/1,625 polls
+[10:19:13 UTC +  269.3s] Failure features: 1,625 polls, spacing 1.0 min, 100 issue times, 2,130 station codes
+[10:19:15 UTC +  270.8s] Features: calendar columns for 213,000 rows
+[10:19:15 UTC +  270.9s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:19:15 UTC +  270.9s] Weather: month 2026-11
+[10:19:15 UTC +  270.9s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:19:15 UTC +  270.9s] Weather: joined 213,000 windows, 0 without a forecast
+[10:19:15 UTC +  271.0s] Failure features: dataset 213,000 rows, 100 issue times, 184,847 working rows
+[10:19:21 UTC +  276.8s] Failure eval chunk done: 2026-11-15 30min rows=195,960 working=170,148 observed=170,145
+[10:19:26 UTC +  282.2s] Failure eval chunk done: 2026-11-15 60min rows=195,960 working=170,148 observed=170,145
+[10:19:26 UTC +  282.2s] Failure eval chunk: 2026-11-16T00:00:00+00:00..2026-11-17T00:00:00+00:00 (load 2026-11-15T21:55:00+00:00..2026-11-17T01:00:00+00:00)
+[10:19:44 UTC +  300.0s] Failure data: parsed 500/1,625 polls
+[10:20:02 UTC +  318.0s] Failure data: parsed 1,000/1,625 polls
+[10:20:21 UTC +  337.1s] Failure data: parsed 1,500/1,625 polls
+[10:20:26 UTC +  342.2s] Failure features: 1,625 polls, spacing 1.0 min, 100 issue times, 2,130 station codes
+[10:20:28 UTC +  343.6s] Features: calendar columns for 213,000 rows
+[10:20:28 UTC +  343.7s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:20:28 UTC +  343.7s] Weather: month 2026-11
+[10:20:28 UTC +  343.7s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:20:28 UTC +  343.7s] Weather: joined 213,000 windows, 0 without a forecast
+[10:20:28 UTC +  343.7s] Failure features: dataset 213,000 rows, 100 issue times, 179,854 working rows
+[10:20:33 UTC +  349.2s] Failure eval chunk done: 2026-11-16 30min rows=195,960 working=165,190 observed=165,190
+[10:20:39 UTC +  354.7s] Failure eval chunk done: 2026-11-16 60min rows=195,960 working=165,190 observed=165,190
+[10:20:39 UTC +  354.7s] Failure eval chunk: 2026-11-17T00:00:00+00:00..2026-11-18T00:00:00+00:00 (load 2026-11-16T21:55:00+00:00..2026-11-18T01:00:00+00:00)
+[10:20:57 UTC +  373.0s] Failure data: parsed 500/1,625 polls
+[10:21:15 UTC +  390.8s] Failure data: parsed 1,000/1,625 polls
+[10:21:33 UTC +  409.4s] Failure data: parsed 1,500/1,625 polls
+[10:21:38 UTC +  414.3s] Failure features: 1,625 polls, spacing 1.0 min, 98 issue times, 2,130 station codes
+[10:21:40 UTC +  415.8s] Features: calendar columns for 208,740 rows
+[10:21:40 UTC +  415.9s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:21:40 UTC +  415.9s] Weather: month 2026-11
+[10:21:40 UTC +  415.9s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:21:40 UTC +  415.9s] Weather: joined 208,740 windows, 0 without a forecast
+[10:21:40 UTC +  415.9s] Failure features: dataset 208,740 rows, 98 issue times, 176,526 working rows
+[10:21:45 UTC +  421.5s] Failure eval chunk done: 2026-11-17 30min rows=191,700 working=161,721 observed=161,721
+[10:21:50 UTC +  426.5s] Failure eval chunk done: 2026-11-17 60min rows=191,700 working=161,721 observed=161,721
+[10:21:50 UTC +  426.5s] Failure eval chunk: 2026-11-18T00:00:00+00:00..2026-11-19T00:00:00+00:00 (load 2026-11-17T21:55:00+00:00..2026-11-19T01:00:00+00:00)
+[10:22:13 UTC +  448.9s] Failure data: parsed 500/1,625 polls
+[10:22:33 UTC +  468.8s] Failure data: parsed 1,000/1,625 polls
+[10:22:51 UTC +  486.8s] Failure data: parsed 1,500/1,625 polls
+[10:22:56 UTC +  492.1s] Failure features: 1,625 polls, spacing 1.0 min, 98 issue times, 2,130 station codes
+[10:22:58 UTC +  493.7s] Features: calendar columns for 208,740 rows
+[10:22:58 UTC +  493.8s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:22:58 UTC +  493.8s] Weather: month 2026-11
+[10:22:58 UTC +  493.8s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:22:58 UTC +  493.8s] Weather: joined 208,740 windows, 0 without a forecast
+[10:22:58 UTC +  493.8s] Failure features: dataset 208,740 rows, 98 issue times, 174,957 working rows
+[10:23:03 UTC +  499.0s] Failure eval chunk done: 2026-11-18 30min rows=191,700 working=160,375 observed=160,374
+[10:23:08 UTC +  504.3s] Failure eval chunk done: 2026-11-18 60min rows=191,700 working=160,375 observed=160,374
+[10:23:08 UTC +  504.3s] Failure eval chunk: 2026-11-19T00:00:00+00:00..2026-11-20T00:00:00+00:00 (load 2026-11-18T21:55:00+00:00..2026-11-20T01:00:00+00:00)
+[10:23:26 UTC +  522.5s] Failure data: parsed 500/1,625 polls
+[10:23:45 UTC +  540.7s] Failure data: parsed 1,000/1,625 polls
+[10:24:02 UTC +  558.5s] Failure data: parsed 1,500/1,625 polls
+[10:24:07 UTC +  563.4s] Failure features: 1,625 polls, spacing 1.0 min, 99 issue times, 2,130 station codes
+[10:24:09 UTC +  564.8s] Features: calendar columns for 210,870 rows
+[10:24:09 UTC +  564.9s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:24:09 UTC +  564.9s] Weather: month 2026-11
+[10:24:09 UTC +  564.9s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:24:09 UTC +  564.9s] Weather: joined 210,870 windows, 0 without a forecast
+[10:24:09 UTC +  564.9s] Failure features: dataset 210,870 rows, 99 issue times, 177,770 working rows
+[10:24:14 UTC +  570.1s] Failure eval chunk done: 2026-11-19 30min rows=193,830 working=163,038 observed=163,038
+[10:24:20 UTC +  575.6s] Failure eval chunk done: 2026-11-19 60min rows=193,830 working=163,038 observed=163,038
+[10:24:20 UTC +  575.6s] Failure eval chunk: 2026-11-20T00:00:00+00:00..2026-11-21T00:00:00+00:00 (load 2026-11-19T21:55:00+00:00..2026-11-21T01:00:00+00:00)
+[10:24:39 UTC +  594.8s] Failure data: parsed 500/1,625 polls
+[10:24:57 UTC +  613.2s] Failure data: parsed 1,000/1,625 polls
+[10:25:16 UTC +  632.5s] Failure data: parsed 1,500/1,625 polls
+[10:25:21 UTC +  637.3s] Failure features: 1,625 polls, spacing 1.0 min, 100 issue times, 2,130 station codes
+[10:25:23 UTC +  638.6s] Features: calendar columns for 213,000 rows
+[10:25:23 UTC +  638.7s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:25:23 UTC +  638.7s] Weather: month 2026-11
+[10:25:23 UTC +  638.7s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:25:23 UTC +  638.7s] Weather: joined 213,000 windows, 0 without a forecast
+[10:25:23 UTC +  638.8s] Failure features: dataset 213,000 rows, 100 issue times, 181,932 working rows
+[10:25:28 UTC +  644.0s] Failure eval chunk done: 2026-11-20 30min rows=195,960 working=166,919 observed=166,917
+[10:25:34 UTC +  650.0s] Failure eval chunk done: 2026-11-20 60min rows=195,960 working=166,919 observed=166,917
+[10:25:34 UTC +  650.0s] Failure eval chunk: 2026-11-21T00:00:00+00:00..2026-11-22T00:00:00+00:00 (load 2026-11-20T21:55:00+00:00..2026-11-22T01:00:00+00:00)
+[10:25:51 UTC +  667.2s] Failure data: parsed 500/1,625 polls
+[10:26:10 UTC +  685.8s] Failure data: parsed 1,000/1,625 polls
+[10:26:27 UTC +  702.9s] Failure data: parsed 1,500/1,625 polls
+[10:26:32 UTC +  707.6s] Failure features: 1,625 polls, spacing 1.0 min, 100 issue times, 2,130 station codes
+[10:26:33 UTC +  709.3s] Features: calendar columns for 213,000 rows
+[10:26:33 UTC +  709.4s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:26:33 UTC +  709.4s] Weather: month 2026-11
+[10:26:33 UTC +  709.4s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:26:33 UTC +  709.4s] Weather: joined 213,000 windows, 0 without a forecast
+[10:26:33 UTC +  709.4s] Failure features: dataset 213,000 rows, 100 issue times, 181,248 working rows
+[10:26:39 UTC +  714.7s] Failure eval chunk done: 2026-11-21 30min rows=195,960 working=166,565 observed=166,563
+[10:26:44 UTC +  719.7s] Failure eval chunk done: 2026-11-21 60min rows=195,960 working=166,565 observed=166,563
+[10:26:44 UTC +  719.7s] Failure eval chunk: 2026-11-22T00:00:00+00:00..2026-11-23T00:00:00+00:00 (load 2026-11-21T21:55:00+00:00..2026-11-23T01:00:00+00:00)
+[10:27:00 UTC +  736.4s] Failure data: parsed 500/1,625 polls
+[10:27:19 UTC +  754.9s] Failure data: parsed 1,000/1,625 polls
+[10:27:36 UTC +  772.4s] Failure data: parsed 1,500/1,625 polls
+[10:27:41 UTC +  777.1s] Failure features: 1,625 polls, spacing 1.0 min, 98 issue times, 2,130 station codes
+[10:27:43 UTC +  778.6s] Features: calendar columns for 208,740 rows
+[10:27:43 UTC +  778.7s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:27:43 UTC +  778.7s] Weather: month 2026-11
+[10:27:43 UTC +  778.7s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:27:43 UTC +  778.7s] Weather: joined 208,740 windows, 0 without a forecast
+[10:27:43 UTC +  778.8s] Failure features: dataset 208,740 rows, 98 issue times, 179,443 working rows
+[10:27:48 UTC +  784.2s] Failure eval chunk done: 2026-11-22 30min rows=191,700 working=164,927 observed=164,923
+[10:27:53 UTC +  789.4s] Failure eval chunk done: 2026-11-22 60min rows=191,700 working=164,927 observed=164,923
+[10:27:53 UTC +  789.4s] Failure eval chunk: 2026-11-23T00:00:00+00:00..2026-11-24T00:00:00+00:00 (load 2026-11-22T21:55:00+00:00..2026-11-24T01:00:00+00:00)
+[10:28:11 UTC +  807.1s] Failure data: parsed 500/1,625 polls
+[10:28:29 UTC +  824.6s] Failure data: parsed 1,000/1,625 polls
+[10:28:46 UTC +  842.2s] Failure data: parsed 1,500/1,625 polls
+[10:28:51 UTC +  846.8s] Failure features: 1,625 polls, spacing 1.0 min, 98 issue times, 2,130 station codes
+[10:28:52 UTC +  848.2s] Features: calendar columns for 208,740 rows
+[10:28:52 UTC +  848.3s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:28:52 UTC +  848.3s] Weather: month 2026-11
+[10:28:52 UTC +  848.3s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:28:52 UTC +  848.4s] Weather: joined 208,740 windows, 0 without a forecast
+[10:28:52 UTC +  848.4s] Failure features: dataset 208,740 rows, 98 issue times, 175,439 working rows
+[10:28:58 UTC +  853.8s] Failure eval chunk done: 2026-11-23 30min rows=191,700 working=160,883 observed=160,882
+[10:29:03 UTC +  859.2s] Failure eval chunk done: 2026-11-23 60min rows=191,700 working=160,883 observed=160,882
+[10:29:03 UTC +  859.2s] Failure eval chunk: 2026-11-24T00:00:00+00:00..2026-11-25T00:00:00+00:00 (load 2026-11-23T21:55:00+00:00..2026-11-25T01:00:00+00:00)
+[10:29:20 UTC +  876.4s] Failure data: parsed 500/1,625 polls
+[10:29:37 UTC +  893.3s] Failure data: parsed 1,000/1,625 polls
+[10:29:55 UTC +  910.7s] Failure data: parsed 1,500/1,625 polls
+[10:29:59 UTC +  915.5s] Failure features: 1,625 polls, spacing 1.0 min, 99 issue times, 2,130 station codes
+[10:30:01 UTC +  917.3s] Features: calendar columns for 210,870 rows
+[10:30:01 UTC +  917.4s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:30:01 UTC +  917.4s] Weather: month 2026-11
+[10:30:01 UTC +  917.5s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:30:01 UTC +  917.5s] Weather: joined 210,870 windows, 0 without a forecast
+[10:30:01 UTC +  917.5s] Failure features: dataset 210,870 rows, 99 issue times, 177,730 working rows
+[10:30:07 UTC +  923.4s] Failure eval chunk done: 2026-11-24 30min rows=193,830 working=163,272 observed=163,266
+[10:30:13 UTC +  928.9s] Failure eval chunk done: 2026-11-24 60min rows=193,830 working=163,272 observed=163,266
+[10:30:13 UTC +  928.9s] Failure eval chunk: 2026-11-25T00:00:00+00:00..2026-11-26T00:00:00+00:00 (load 2026-11-24T21:55:00+00:00..2026-11-26T01:00:00+00:00)
+[10:30:30 UTC +  946.2s] Failure data: parsed 500/1,625 polls
+[10:30:49 UTC +  965.0s] Failure data: parsed 1,000/1,625 polls
+[10:31:07 UTC +  983.2s] Failure data: parsed 1,500/1,625 polls
+[10:31:12 UTC +  988.5s] Failure features: 1,625 polls, spacing 1.0 min, 101 issue times, 2,130 station codes
+[10:31:14 UTC +  990.0s] Features: calendar columns for 215,130 rows
+[10:31:14 UTC +  990.1s] Features: holidays 0 windows, 22 dates from 2026-01-01 to 2027-12-24
+[10:31:14 UTC +  990.1s] Weather: month 2026-11
+[10:31:14 UTC +  990.2s] Weather: 720 hours from 2026-11-01 00:00:00+00:00 to 2026-11-30 23:00:00+00:00
+[10:31:14 UTC +  990.2s] Weather: joined 215,130 windows, 0 without a forecast
+[10:31:14 UTC +  990.2s] Failure features: dataset 215,130 rows, 101 issue times, 181,582 working rows
+[10:31:20 UTC +  995.8s] Failure eval chunk done: 2026-11-25 30min rows=198,090 working=167,104 observed=167,102
+[10:31:25 UTC + 1001.2s] Failure eval chunk done: 2026-11-25 60min rows=198,090 working=167,104 observed=167,102
+[10:31:58 UTC + 1034.4s] Failure eval summary: 30min rows=2,310,447 slices=14
+[10:32:33 UTC + 1068.9s] Failure eval summary: 60min rows=2,310,447 slices=14
+[10:32:33 UTC + 1068.9s] Failure evaluation written for v8: 1273 issue times
+{
+  "generated_at": "2026-12-30T10:14:44.529325+00:00",
+  "version": "v8",
+  "start": "2026-11-12 00:00",
+  "end": "2026-11-26 00:00",
+  "issue_times": 1273,
+  "horizons": {
+    "30min": {
+      "rows": 2310447,
+      "working_rows": 2310473,
+      "event_rates": {
+        "new_empty": 0.02659831625655122,
+        "new_full": 0.02875028078982119,
+        "new_any": 0.0552797791942425
+      },
+      "model": {
+        "new_empty": {
+          "rows": 2310447,
+          "event_rate": 0.02659831625655122,
+          "mean_prediction": 0.018582176740789342,
+          "calibration_bias": -0.00801613951576188,
+          "brier": 0.020706902344098832,
+          "ece": 0.008016139515761878,
+          "precision_at_10": 0.4318931657501964,
+          "recall_at_10": 0.11903986112251258,
+          "lift_at_10": 16.23761299716933,
+          "precision_at_20": 0.39218381775333855,
+          "recall_at_20": 0.21017753775473233,
+          "lift_at_20": 14.744685865472512,
+          "precision_at_50": 0.3254831107619796,
+          "recall_at_50": 0.41847904472660474,
+          "lift_at_50": 12.236981755633213
+        },
+        "new_full": {
+          "rows": 2310447,
+          "event_rate": 0.02875028078982119,
+          "mean_prediction": 0.026618233962394,
+          "calibration_bias": -0.0021320468274271913,
+          "brier": 0.019700600591782646,
+          "ece": 0.003705392162894293,
+          "precision_at_10": 0.5381775333857031,
+          "recall_at_10": 0.12198797047051592,
+          "lift_at_10": 18.71903573116547,
+          "precision_at_20": 0.503338570306363,
+          "recall_at_20": 0.22196374362079635,
+          "lift_at_20": 17.507257545970333,
+          "precision_at_50": 0.4293008641005499,
+          "recall_at_50": 0.4522809179836665,
+          "lift_at_50": 14.93205813323884
+        },
+        "new_any": {
+          "rows": 2310447,
+          "event_rate": 0.0552797791942425,
+          "mean_prediction": 0.05639595470718465,
+          "calibration_bias": 0.001116175512942151,
+          "brier": 0.04008166089128107,
+          "ece": 0.0036568888312768217,
+          "precision_at_10": 0.564179104477612,
+          "recall_at_10": 0.07232230926435994,
+          "lift_at_10": 10.205885636684533,
+          "precision_at_20": 0.5280047132757266,
+          "recall_at_20": 0.13016592495670715,
+          "lift_at_20": 9.551498232661526,
+          "precision_at_50": 0.4552238805970149,
+          "recall_at_50": 0.27228270882291394,
+          "lift_at_50": 8.234907722721646
+        }
+      },
+      "baselines": {
+        "boundary_closeness": {
+          "rows": 2310447,
+          "event_rate": 0.0552797791942425,
+          "mean_prediction": 0.787425335507059,
+          "calibration_bias": 0.7321455563128164,
+          "brier": 0.5877559429796109,
+          "ece": 0.7321455563128164,
+          "precision_at_10": 0.4587588373919874,
+          "recall_at_10": 0.055070040404455595,
+          "lift_at_10": 8.298854374580571,
+          "precision_at_20": 0.44473684210526315,
+          "recall_at_20": 0.10685432296878176,
+          "lift_at_20": 8.045199322206834,
+          "precision_at_50": 0.406331500392773,
+          "recall_at_50": 0.23814742406297468,
+          "lift_at_50": 7.350454475677306
+        },
+        "current_imbalance": {
+          "rows": 2310447,
+          "event_rate": 0.0552797791942425,
+          "mean_prediction": 0.5225287826392049,
+          "calibration_bias": 0.4672490034449624,
+          "brier": 0.3129478821813539,
+          "ece": 0.46724900344496245,
+          "precision_at_10": 0.45758051846032993,
+          "recall_at_10": 0.054837320358228255,
+          "lift_at_10": 8.27753882396093,
+          "precision_at_20": 0.4461115475255302,
+          "recall_at_20": 0.10671643256243248,
+          "lift_at_20": 8.070067464596415,
+          "precision_at_50": 0.40476040848389633,
+          "recall_at_50": 0.23521242899143976,
+          "lift_at_50": 7.322033741517783
+        }
+      },
+      "slices": [
+        {
+          "date": "2026-11-12",
+          "rows": 163727,
+          "model": {
+            "rows": 163727,
+            "event_rate": 0.04724938464639308,
+            "mean_prediction": 0.06665183425836044,
+            "calibration_bias": 0.019402449611967354,
+            "brier": 0.03709534176388402,
+            "ece": 0.019442683130534297,
+            "precision_at_20": 0.49111111111111116,
+            "recall_at_20": 0.1319840811565781,
+            "lift_at_20": 10.394021314489256
+          },
+          "boundary": {
+            "rows": 163727,
+            "event_rate": 0.04724938464639308,
+            "mean_prediction": 0.7897087704965189,
+            "calibration_bias": 0.7424593858501258,
+            "brier": 0.5985867646049371,
+            "ece": 0.7424593858501258,
+            "precision_at_20": 0.4027777777777778,
+            "recall_at_20": 0.10381320615577082,
+            "lift_at_20": 8.524508431000804
+          }
+        },
+        {
+          "date": "2026-11-13",
+          "rows": 169019,
+          "model": {
+            "rows": 169019,
+            "event_rate": 0.027227708127488627,
+            "mean_prediction": 0.03542067496045893,
+            "calibration_bias": 0.0081929668329703,
+            "brier": 0.022377105520985232,
+            "ece": 0.00854506664385942,
+            "precision_at_20": 0.38722222222222213,
+            "recall_at_20": 0.18468726808425973,
+            "lift_at_20": 14.221623810903468
+          },
+          "boundary": {
+            "rows": 169019,
+            "event_rate": 0.027227708127488627,
+            "mean_prediction": 0.7791736544401198,
+            "calibration_bias": 0.7519459463126311,
+            "brier": 0.5987269476123066,
+            "ece": 0.7519459463126312,
+            "precision_at_20": 0.32,
+            "recall_at_20": 0.14882151725937018,
+            "lift_at_20": 11.752733594089525
+          }
+        },
+        {
+          "date": "2026-11-14",
+          "rows": 167580,
+          "model": {
+            "rows": 167580,
+            "event_rate": 0.046348012889366276,
+            "mean_prediction": 0.037861622992266114,
+            "calibration_bias": -0.008486389897100162,
+            "brier": 0.03508251213574171,
+            "ece": 0.00848638989710016,
+            "precision_at_20": 0.5011111111111112,
+            "recall_at_20": 0.1503652602620132,
+            "lift_at_20": 10.811922235097207
+          },
+          "boundary": {
+            "rows": 167580,
+            "event_rate": 0.046348012889366276,
+            "mean_prediction": 0.781736735812675,
+            "calibration_bias": 0.7353887229233087,
+            "brier": 0.5865284336563551,
+            "ece": 0.7353887229233087,
+            "precision_at_20": 0.45499999999999996,
+            "recall_at_20": 0.1367868122315719,
+            "lift_at_20": 9.817033603707994
+          }
+        },
+        {
+          "date": "2026-11-15",
+          "rows": 170145,
+          "model": {
+            "rows": 170145,
+            "event_rate": 0.04840577154779747,
+            "mean_prediction": 0.04707365260357712,
+            "calibration_bias": -0.001332118944220348,
+            "brier": 0.03506701611135726,
+            "ece": 0.00235328924447211,
+            "precision_at_20": 0.5005434782608696,
+            "recall_at_20": 0.13622688472899175,
+            "lift_at_20": 10.340574321114092
+          },
+          "boundary": {
+            "rows": 170145,
+            "event_rate": 0.04840577154779747,
+            "mean_prediction": 0.7834012615098819,
+            "calibration_bias": 0.7349954899620844,
+            "brier": 0.5877392450730471,
+            "ece": 0.7349954899620843,
+            "precision_at_20": 0.4092391304347826,
+            "recall_at_20": 0.12108409752833563,
+            "lift_at_20": 8.454345780454842
+          }
+        },
+        {
+          "date": "2026-11-16",
+          "rows": 165190,
+          "model": {
+            "rows": 165190,
+            "event_rate": 0.06127489557479266,
+            "mean_prediction": 0.05856697165431622,
+            "calibration_bias": -0.002707923920476439,
+            "brier": 0.04329579929960768,
+            "ece": 0.005020476319710226,
+            "precision_at_20": 0.5347826086956521,
+            "recall_at_20": 0.12705141782618085,
+            "lift_at_20": 8.727597226875595
+          },
+          "boundary": {
+            "rows": 165190,
+            "event_rate": 0.06127489557479266,
+            "mean_prediction": 0.7919474724148194,
+            "calibration_bias": 0.7306725768400267,
+            "brier": 0.5894263165212787,
+            "ece": 0.7306725768400268,
+            "precision_at_20": 0.44239130434782614,
+            "recall_at_20": 0.09573657638812172,
+            "lift_at_20": 7.2197806328015615
+          }
+        },
+        {
+          "date": "2026-11-17",
+          "rows": 161721,
+          "model": {
+            "rows": 161721,
+            "event_rate": 0.06336839371510193,
+            "mean_prediction": 0.05451230963220578,
+            "calibration_bias": -0.008856084082896148,
+            "brier": 0.04437497272250911,
+            "ece": 0.00885608408289615,
+            "precision_at_20": 0.5433333333333334,
+            "recall_at_20": 0.11566213526443431,
+            "lift_at_20": 8.574200819672134
+          },
+          "boundary": {
+            "rows": 161721,
+            "event_rate": 0.06336839371510193,
+            "mean_prediction": 0.7874326499554838,
+            "calibration_bias": 0.7240642562403818,
+            "brier": 0.5812385248592611,
+            "ece": 0.7240642562403821,
+            "precision_at_20": 0.45944444444444443,
+            "recall_at_20": 0.0860780385320419,
+            "lift_at_20": 7.2503722677595634
+          }
+        },
+        {
+          "date": "2026-11-18",
+          "rows": 160374,
+          "model": {
+            "rows": 160374,
+            "event_rate": 0.06951251449736241,
+            "mean_prediction": 0.0573870973535977,
+            "calibration_bias": -0.012125417143764715,
+            "brier": 0.047711213179558704,
+            "ece": 0.012125417143764717,
+            "precision_at_20": 0.573888888888889,
+            "recall_at_20": 0.11947433990526231,
+            "lift_at_20": 8.255907487142688
+          },
+          "boundary": {
+            "rows": 160374,
+            "event_rate": 0.06951251449736241,
+            "mean_prediction": 0.7926887594315706,
+            "calibration_bias": 0.7231762449342082,
+            "brier": 0.5838922751117528,
+            "ece": 0.7231762449342081,
+            "precision_at_20": 0.48777777777777787,
+            "recall_at_20": 0.09353281070177707,
+            "lift_at_20": 7.017121755770843
+          }
+        },
+        {
+          "date": "2026-11-19",
+          "rows": 163038,
+          "model": {
+            "rows": 163038,
+            "event_rate": 0.0664937008550154,
+            "mean_prediction": 0.06240127155204755,
+            "calibration_bias": -0.004092429302967847,
+            "brier": 0.04564494808836909,
+            "ece": 0.0061231369377855865,
+            "precision_at_20": 0.6021978021978022,
+            "recall_at_20": 0.12641159960157636,
+            "lift_at_20": 9.056463912436609
+          },
+          "boundary": {
+            "rows": 163038,
+            "event_rate": 0.0664937008550154,
+            "mean_prediction": 0.7884932449484049,
+            "calibration_bias": 0.7219995440933895,
+            "brier": 0.5800342555871573,
+            "ece": 0.7219995440933895,
+            "precision_at_20": 0.4884615384615385,
+            "recall_at_20": 0.10163876085099448,
+            "lift_at_20": 7.3459821333541475
+          }
+        },
+        {
+          "date": "2026-11-20",
+          "rows": 166917,
+          "model": {
+            "rows": 166917,
+            "event_rate": 0.061917000665001165,
+            "mean_prediction": 0.05668266807476943,
+            "calibration_bias": -0.005234332590231733,
+            "brier": 0.04325255081904317,
+            "ece": 0.005583947591271434,
+            "precision_at_20": 0.5684782608695652,
+            "recall_at_20": 0.12650505313055457,
+            "lift_at_20": 9.181295197829243
+          },
+          "boundary": {
+            "rows": 166917,
+            "event_rate": 0.061917000665001165,
+            "mean_prediction": 0.7816531055969902,
+            "calibration_bias": 0.719736104931989,
+            "brier": 0.5734878306649587,
+            "ece": 0.719736104931989,
+            "precision_at_20": 0.5092391304347825,
+            "recall_at_20": 0.10949369224850454,
+            "lift_at_20": 8.22454455101912
+          }
+        },
+        {
+          "date": "2026-11-21",
+          "rows": 166563,
+          "model": {
+            "rows": 166563,
+            "event_rate": 0.06318930374693059,
+            "mean_prediction": 0.05936401957400013,
+            "calibration_bias": -0.00382528417293046,
+            "brier": 0.04254181771071673,
+            "ece": 0.004166628783754423,
+            "precision_at_20": 0.6103260869565218,
+            "recall_at_20": 0.1233201768261916,
+            "lift_at_20": 9.658693018692555
+          },
+          "boundary": {
+            "rows": 166563,
+            "event_rate": 0.06318930374693059,
+            "mean_prediction": 0.7834133701082326,
+            "calibration_bias": 0.7202240663613021,
+            "brier": 0.5748635630467234,
+            "ece": 0.7202240663613021,
+            "precision_at_20": 0.5130434782608696,
+            "recall_at_20": 0.09711697113976757,
+            "lift_at_20": 8.119150676443251
+          }
+        },
+        {
+          "date": "2026-11-22",
+          "rows": 164923,
+          "model": {
+            "rows": 164923,
+            "event_rate": 0.05016280324757614,
+            "mean_prediction": 0.07426915587004372,
+            "calibration_bias": 0.024106352622467582,
+            "brier": 0.038044537845867366,
+            "ece": 0.024292309763072173,
+            "precision_at_20": 0.54,
+            "recall_at_20": 0.135772716884315,
+            "lift_at_20": 10.764948628067208
+          },
+          "boundary": {
+            "rows": 164923,
+            "event_rate": 0.05016280324757614,
+            "mean_prediction": 0.7850572629473457,
+            "calibration_bias": 0.7348944596997695,
+            "brier": 0.5883287803570506,
+            "ece": 0.7348944596997695,
+            "precision_at_20": 0.4605555555555556,
+            "recall_at_20": 0.11972981219367226,
+            "lift_at_20": 9.18121647393798
+          }
+        },
+        {
+          "date": "2026-11-23",
+          "rows": 160882,
+          "model": {
+            "rows": 160882,
+            "event_rate": 0.06353103516863291,
+            "mean_prediction": 0.08535100365991129,
+            "calibration_bias": 0.021819968491278374,
+            "brier": 0.046995594410270236,
+            "ece": 0.02253039940075241,
+            "precision_at_20": 0.5372222222222223,
+            "recall_at_20": 0.1172447949850659,
+            "lift_at_20": 8.456059637565362
+          },
+          "boundary": {
+            "rows": 160882,
+            "event_rate": 0.06353103516863291,
+            "mean_prediction": 0.7925599339149383,
+            "calibration_bias": 0.7290288987463054,
+            "brier": 0.588261479591615,
+            "ece": 0.7290288987463054,
+            "precision_at_20": 0.44666666666666655,
+            "recall_at_20": 0.09796889716769261,
+            "lift_at_20": 7.030684538368716
+          }
+        },
+        {
+          "date": "2026-11-24",
+          "rows": 163266,
+          "model": {
+            "rows": 163266,
+            "event_rate": 0.05822400254798917,
+            "mean_prediction": 0.05347238536923532,
+            "calibration_bias": -0.004751617178753852,
+            "brier": 0.04314352656906069,
+            "ece": 0.005304308699018217,
+            "precision_at_20": 0.521978021978022,
+            "recall_at_20": 0.1143415033631417,
+            "lift_at_20": 8.964997237141146
+          },
+          "boundary": {
+            "rows": 163266,
+            "event_rate": 0.05822400254798917,
+            "mean_prediction": 0.7933518303184232,
+            "calibration_bias": 0.735127827770434,
+            "brier": 0.5940994037332304,
+            "ece": 0.7351278277704341,
+            "precision_at_20": 0.42032967032967034,
+            "recall_at_20": 0.08383171901621307,
+            "lift_at_20": 7.219181985697871
+          }
+        },
+        {
+          "date": "2026-11-25",
+          "rows": 167102,
+          "model": {
+            "rows": 167102,
+            "event_rate": 0.048838434010364924,
+            "mean_prediction": 0.04260302189089594,
+            "calibration_bias": -0.006235412119468986,
+            "brier": 0.03769477176289637,
+            "ece": 0.00623541211946899,
+            "precision_at_20": 0.478494623655914,
+            "recall_at_20": 0.11419367118525538,
+            "lift_at_20": 9.79750136039095
+          },
+          "boundary": {
+            "rows": 167102,
+            "event_rate": 0.048838434010364924,
+            "mean_prediction": 0.7941338131168689,
+            "calibration_bias": 0.745295379106504,
+            "brier": 0.6030464981030548,
+            "ece": 0.745295379106504,
+            "precision_at_20": 0.41021505376344075,
+            "recall_at_20": 0.10092750491975785,
+            "lift_at_20": 8.399430941548644
+          }
+        }
+      ]
+    },
+    "60min": {
+      "rows": 2310447,
+      "working_rows": 2310473,
+      "event_rates": {
+        "new_empty": 0.04390925219232469,
+        "new_full": 0.04490126802302758,
+        "new_any": 0.08864778114364882
+      },
+      "model": {
+        "new_empty": {
+          "rows": 2310447,
+          "event_rate": 0.04390925219232469,
+          "mean_prediction": 0.04484476823054102,
+          "calibration_bias": 0.0009355160382163302,
+          "brier": 0.030829890075862263,
+          "ece": 0.003122828537574104,
+          "precision_at_10": 0.5430479183032207,
+          "recall_at_10": 0.09759216123399066,
+          "lift_at_10": 12.367505507145603,
+          "precision_at_20": 0.501885310290652,
+          "recall_at_20": 0.17235393310270153,
+          "lift_at_20": 11.43005825041997,
+          "precision_at_50": 0.4356794972505892,
+          "recall_at_50": 0.3516532515419051,
+          "lift_at_50": 9.922270945136837
+        },
+        "new_full": {
+          "rows": 2310447,
+          "event_rate": 0.04490126802302758,
+          "mean_prediction": 0.0426488270931411,
+          "calibration_bias": -0.0022524409298864817,
+          "brier": 0.02980071244152681,
+          "ece": 0.010038225905039552,
+          "precision_at_10": 0.644854673998429,
+          "recall_at_10": 0.09596979687947715,
+          "lift_at_10": 14.36161387842579,
+          "precision_at_20": 0.610801256873527,
+          "recall_at_20": 0.17643265857763926,
+          "lift_at_20": 13.603207298294517,
+          "precision_at_50": 0.5299135899450117,
+          "recall_at_50": 0.3657480116788037,
+          "lift_at_50": 11.801751114762414
+        },
+        "new_any": {
+          "rows": 2310447,
+          "event_rate": 0.08864778114364882,
+          "mean_prediction": 0.08738478627655735,
+          "calibration_bias": -0.0012629948670914715,
+          "brier": 0.059944470486083395,
+          "ece": 0.016029311901085214,
+          "precision_at_10": 0.6643362136684996,
+          "recall_at_10": 0.054084665504257425,
+          "lift_at_10": 7.494109893083275,
+          "precision_at_20": 0.6326787117046347,
+          "recall_at_20": 0.10080649666315415,
+          "lift_at_20": 7.136994333557135,
+          "precision_at_50": 0.5643047918303222,
+          "recall_at_50": 0.21759574381840302,
+          "lift_at_50": 6.365695616406885
+        }
+      },
+      "baselines": {
+        "boundary_closeness": {
+          "rows": 2310447,
+          "event_rate": 0.08864778114364882,
+          "mean_prediction": 0.787425335507059,
+          "calibration_bias": 0.6987775543634102,
+          "brier": 0.5611152160050995,
+          "ece": 0.69877755436341,
+          "precision_at_10": 0.5476040848389631,
+          "recall_at_10": 0.04214956175667356,
+          "lift_at_10": 6.177301651257362,
+          "precision_at_20": 0.5327572663000786,
+          "recall_at_20": 0.08224564127352754,
+          "lift_at_20": 6.009820656839396,
+          "precision_at_50": 0.5008012568735271,
+          "recall_at_50": 0.18941526073614187,
+          "lift_at_50": 5.649337754568344
+        },
+        "current_imbalance": {
+          "rows": 2310447,
+          "event_rate": 0.08864778114364882,
+          "mean_prediction": 0.5225287826392049,
+          "calibration_bias": 0.4338810014955561,
+          "brier": 0.2949995746171009,
+          "ece": 0.4338810014955561,
+          "precision_at_10": 0.5461901021209741,
+          "recall_at_10": 0.042264174742988894,
+          "lift_at_10": 6.161351080360412,
+          "precision_at_20": 0.5342498036135114,
+          "recall_at_20": 0.08224547846435053,
+          "lift_at_20": 6.026657370563953,
+          "precision_at_50": 0.49926158680282795,
+          "recall_at_50": 0.187546057592058,
+          "lift_at_50": 5.6319693551472225
+        }
+      },
+      "slices": [
+        {
+          "date": "2026-11-12",
+          "rows": 163727,
+          "model": {
+            "rows": 163727,
+            "event_rate": 0.07580912128115705,
+            "mean_prediction": 0.09200242412966407,
+            "calibration_bias": 0.01619330284850702,
+            "brier": 0.054249187079359065,
+            "ece": 0.021064521146216413,
+            "precision_at_20": 0.5894444444444444,
+            "recall_at_20": 0.1055635469103324,
+            "lift_at_20": 7.7753762935510435
+          },
+          "boundary": {
+            "rows": 163727,
+            "event_rate": 0.07580912128115705,
+            "mean_prediction": 0.7897087704965189,
+            "calibration_bias": 0.7138996492153619,
+            "brier": 0.5761013649032233,
+            "ece": 0.713899649215362,
+            "precision_at_20": 0.4866666666666667,
+            "recall_at_20": 0.08199419317618724,
+            "lift_at_20": 6.419632076485122
+          }
+        },
+        {
+          "date": "2026-11-13",
+          "rows": 169019,
+          "model": {
+            "rows": 169019,
+            "event_rate": 0.04742070418118673,
+            "mean_prediction": 0.06676441690963321,
+            "calibration_bias": 0.019343712728446476,
+            "brier": 0.036294320928193236,
+            "ece": 0.022457460387499135,
+            "precision_at_20": 0.5055555555555555,
+            "recall_at_20": 0.14799620285888176,
+            "lift_at_20": 10.661072295002425
+          },
+          "boundary": {
+            "rows": 169019,
+            "event_rate": 0.04742070418118673,
+            "mean_prediction": 0.7791736544401198,
+            "calibration_bias": 0.731752950258933,
+            "brier": 0.5816634013544215,
+            "ece": 0.731752950258933,
+            "precision_at_20": 0.4316666666666667,
+            "recall_at_20": 0.11944748633517559,
+            "lift_at_20": 9.10291557496361
+          }
+        },
+        {
+          "date": "2026-11-14",
+          "rows": 167580,
+          "model": {
+            "rows": 167580,
+            "event_rate": 0.07625014918248,
+            "mean_prediction": 0.06805891075429064,
+            "calibration_bias": -0.008191238428189362,
+            "brier": 0.05330411532440625,
+            "ece": 0.022185649422177097,
+            "precision_at_20": 0.6105555555555554,
+            "recall_at_20": 0.11093398352965564,
+            "lift_at_20": 8.007270308342463
+          },
+          "boundary": {
+            "rows": 167580,
+            "event_rate": 0.07625014918248,
+            "mean_prediction": 0.781736735812675,
+            "calibration_bias": 0.705486586630195,
+            "brier": 0.562105540210719,
+            "ece": 0.7054865866301949,
+            "precision_at_20": 0.5661111111111112,
+            "recall_at_20": 0.1045930237447812,
+            "lift_at_20": 7.424393488808892
+          }
+        },
+        {
+          "date": "2026-11-15",
+          "rows": 170145,
+          "model": {
+            "rows": 170145,
+            "event_rate": 0.07782773516706339,
+            "mean_prediction": 0.07461377206486894,
+            "calibration_bias": -0.0032139631021944476,
+            "brier": 0.053219088587040296,
+            "ece": 0.016514499291522593,
+            "precision_at_20": 0.6173913043478262,
+            "recall_at_20": 0.10752262055537969,
+            "lift_at_20": 7.9327928921810065
+          },
+          "boundary": {
+            "rows": 170145,
+            "event_rate": 0.07782773516706339,
+            "mean_prediction": 0.7834012615098819,
+            "calibration_bias": 0.7055735263428184,
+            "brier": 0.5638564253474416,
+            "ece": 0.7055735263428184,
+            "precision_at_20": 0.5000000000000001,
+            "recall_at_20": 0.09348336569305213,
+            "lift_at_20": 6.424444947893069
+          }
+        },
+        {
+          "date": "2026-11-16",
+          "rows": 165190,
+          "model": {
+            "rows": 165190,
+            "event_rate": 0.09644046249772989,
+            "mean_prediction": 0.0892113095822174,
+            "calibration_bias": -0.007229152915512488,
+            "brier": 0.06407044459350317,
+            "ece": 0.01813345669141719,
+            "precision_at_20": 0.6271739130434782,
+            "recall_at_20": 0.09580835563189667,
+            "lift_at_20": 6.503223821207217
+          },
+          "boundary": {
+            "rows": 165190,
+            "event_rate": 0.09644046249772989,
+            "mean_prediction": 0.7919474724148194,
+            "calibration_bias": 0.6955070099170896,
+            "brier": 0.5614536081090924,
+            "ece": 0.6955070099170896,
+            "precision_at_20": 0.5255434782608696,
+            "recall_at_20": 0.07377597107900268,
+            "lift_at_20": 5.449408522623378
+          }
+        },
+        {
+          "date": "2026-11-17",
+          "rows": 161721,
+          "model": {
+            "rows": 161721,
+            "event_rate": 0.09938721625515548,
+            "mean_prediction": 0.08513006428981235,
+            "calibration_bias": -0.014257151965343134,
+            "brier": 0.0657038756679935,
+            "ece": 0.01761827676105812,
+            "precision_at_20": 0.6322222222222222,
+            "recall_at_20": 0.08969244909550127,
+            "lift_at_20": 6.361202637964288
+          },
+          "boundary": {
+            "rows": 161721,
+            "event_rate": 0.09938721625515548,
+            "mean_prediction": 0.7874326499554838,
+            "calibration_bias": 0.6880454337003283,
+            "brier": 0.5532751775405531,
+            "ece": 0.6880454337003283,
+            "precision_at_20": 0.5255555555555556,
+            "recall_at_20": 0.06516750119125472,
+            "lift_at_20": 5.287959310645181
+          }
+        },
+        {
+          "date": "2026-11-18",
+          "rows": 160374,
+          "model": {
+            "rows": 160374,
+            "event_rate": 0.10991183109481586,
+            "mean_prediction": 0.08911011867814192,
+            "calibration_bias": -0.020801712416673945,
+            "brier": 0.07140201111050339,
+            "ece": 0.02080171241667395,
+            "precision_at_20": 0.6738888888888889,
+            "recall_at_20": 0.09560505934296347,
+            "lift_at_20": 6.13117698228097
+          },
+          "boundary": {
+            "rows": 160374,
+            "event_rate": 0.10991183109481586,
+            "mean_prediction": 0.7926887594315706,
+            "calibration_bias": 0.6827769283367547,
+            "brier": 0.5526614443154679,
+            "ece": 0.6827769283367547,
+            "precision_at_20": 0.5555555555555556,
+            "recall_at_20": 0.07181311573175239,
+            "lift_at_20": 5.054556456950512
+          }
+        },
+        {
+          "date": "2026-11-19",
+          "rows": 163038,
+          "model": {
+            "rows": 163038,
+            "event_rate": 0.10547234387075406,
+            "mean_prediction": 0.09316611221509534,
+            "calibration_bias": -0.012306231655658723,
+            "brier": 0.06811623850920297,
+            "ece": 0.016279874047457017,
+            "precision_at_20": 0.6846153846153846,
+            "recall_at_20": 0.09271384868086845,
+            "lift_at_20": 6.490946910730581
+          },
+          "boundary": {
+            "rows": 163038,
+            "event_rate": 0.10547234387075406,
+            "mean_prediction": 0.7884932449484049,
+            "calibration_bias": 0.6830209010776508,
+            "brier": 0.5497194013962362,
+            "ece": 0.6830209010776509,
+            "precision_at_20": 0.5725274725274725,
+            "recall_at_20": 0.0772729987683973,
+            "lift_at_20": 5.428223660498608
+          }
+        },
+        {
+          "date": "2026-11-20",
+          "rows": 166917,
+          "model": {
+            "rows": 166917,
+            "event_rate": 0.0996363462079956,
+            "mean_prediction": 0.08699067488249873,
+            "calibration_bias": -0.012645671325496863,
+            "brier": 0.06478965755883259,
+            "ece": 0.020552989024789966,
+            "precision_at_20": 0.6907608695652174,
+            "recall_at_20": 0.09702220396918218,
+            "lift_at_20": 6.932820159053418
+          },
+          "boundary": {
+            "rows": 166917,
+            "event_rate": 0.0996363462079956,
+            "mean_prediction": 0.7816531055969902,
+            "calibration_bias": 0.6820167593889946,
+            "brier": 0.543760476296779,
+            "ece": 0.6820167593889946,
+            "precision_at_20": 0.6027173913043478,
+            "recall_at_20": 0.08500721437306825,
+            "lift_at_20": 6.049171956247238
+          }
+        },
+        {
+          "date": "2026-11-21",
+          "rows": 166563,
+          "model": {
+            "rows": 166563,
+            "event_rate": 0.09931377316690981,
+            "mean_prediction": 0.09075755590288737,
+            "calibration_bias": -0.008556217264022448,
+            "brier": 0.06317765661873921,
+            "ece": 0.021213079270997456,
+            "precision_at_20": 0.7016304347826088,
+            "recall_at_20": 0.09143098242134048,
+            "lift_at_20": 7.064784796801818
+          },
+          "boundary": {
+            "rows": 166563,
+            "event_rate": 0.09931377316690981,
+            "mean_prediction": 0.7834133701082326,
+            "calibration_bias": 0.6840995969413228,
+            "brier": 0.5459290830151573,
+            "ece": 0.6840995969413229,
+            "precision_at_20": 0.6103260869565218,
+            "recall_at_20": 0.0746610332542268,
+            "lift_at_20": 6.145432476226523
+          }
+        },
+        {
+          "date": "2026-11-22",
+          "rows": 164923,
+          "model": {
+            "rows": 164923,
+            "event_rate": 0.08217774355305203,
+            "mean_prediction": 0.10429588919429793,
+            "calibration_bias": 0.022118145641245895,
+            "brier": 0.05636032603900069,
+            "ece": 0.03155203377792976,
+            "precision_at_20": 0.665,
+            "recall_at_20": 0.1060430642370876,
+            "lift_at_20": 8.092215376669373
+          },
+          "boundary": {
+            "rows": 164923,
+            "event_rate": 0.08217774355305203,
+            "mean_prediction": 0.7850572629473457,
+            "calibration_bias": 0.7028795193942936,
+            "brier": 0.5622577576829657,
+            "ece": 0.7028795193942936,
+            "precision_at_20": 0.5677777777777777,
+            "recall_at_20": 0.09121403855946163,
+            "lift_at_20": 6.909142953179697
+          }
+        },
+        {
+          "date": "2026-11-23",
+          "rows": 160882,
+          "model": {
+            "rows": 160882,
+            "event_rate": 0.09983093198741935,
+            "mean_prediction": 0.12040982762634227,
+            "calibration_bias": 0.020578895638922914,
+            "brier": 0.06778728500774907,
+            "ece": 0.031762722687013925,
+            "precision_at_20": 0.635,
+            "recall_at_20": 0.09174468380982526,
+            "lift_at_20": 6.360754000373576
+          },
+          "boundary": {
+            "rows": 160882,
+            "event_rate": 0.09983093198741935,
+            "mean_prediction": 0.7925599339149383,
+            "calibration_bias": 0.692729001927519,
+            "brier": 0.5595425685094361,
+            "ece": 0.692729001927519,
+            "precision_at_20": 0.5205555555555555,
+            "recall_at_20": 0.07179564189846153,
+            "lift_at_20": 5.214371389632581
+          }
+        },
+        {
+          "date": "2026-11-24",
+          "rows": 163266,
+          "model": {
+            "rows": 163266,
+            "event_rate": 0.0933507282594049,
+            "mean_prediction": 0.08684424079911017,
+            "calibration_bias": -0.006506487460294724,
+            "brier": 0.06454878568651184,
+            "ece": 0.019393493270449966,
+            "precision_at_20": 0.6324175824175824,
+            "recall_at_20": 0.08664404021402268,
+            "lift_at_20": 6.774640050586511
+          },
+          "boundary": {
+            "rows": 163266,
+            "event_rate": 0.0933507282594049,
+            "mean_prediction": 0.7933518303184232,
+            "calibration_bias": 0.7000011020590182,
+            "brier": 0.5658676789576129,
+            "ece": 0.7000011020590182,
+            "precision_at_20": 0.49560439560439556,
+            "recall_at_20": 0.06398359507514838,
+            "lift_at_20": 5.3090576243518965
+          }
+        },
+        {
+          "date": "2026-11-25",
+          "rows": 167102,
+          "model": {
+            "rows": 167102,
+            "event_rate": 0.08087276034996589,
+            "mean_prediction": 0.07825556170840742,
+            "calibration_bias": -0.002617198641558474,
+            "brier": 0.0577567595263386,
+            "ece": 0.021694731656047548,
+            "precision_at_20": 0.5903225806451613,
+            "recall_at_20": 0.09332097123677793,
+            "lift_at_20": 7.299399428072202
+          },
+          "boundary": {
+            "rows": 167102,
+            "event_rate": 0.08087276034996589,
+            "mean_prediction": 0.7941338131168689,
+            "calibration_bias": 0.713261052766903,
+            "brier": 0.5765644383473789,
+            "ece": 0.713261052766903,
+            "precision_at_20": 0.4967741935483872,
+            "recall_at_20": 0.07768562881033353,
+            "lift_at_20": 6.142663999579887
+          }
+        }
+      ]
+    }
+  }
+}

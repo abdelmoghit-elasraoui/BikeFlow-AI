@@ -292,6 +292,35 @@ sudo /srv/bikeflow/ops/activate-model.sh v6
 sudo /srv/bikeflow/ops/activate-model.sh v5   # rollback
 ```
 
+`v8` keeps the `v5` flow artifacts and adds the calibrated failure-risk bundle
+(`failure_metadata.json`, six 30/60-minute empty/full/any LightGBM classifiers and
+the 4-hour outage severity model). The activation script validates both layers
+before switching. On the VPS, the raw archive is large, so multi-week failure
+evaluation uses bounded-memory daily chunks with a 125-minute history warmup:
+
+```bash
+PYTHONPATH=/srv/bikeflow/src /srv/bikeflow/.venv/bin/bikeflow --data-dir /srv/bikeflow/data \
+  failure-eval --models /srv/bikeflow/data/models --version v8 \
+  --start "2026-11-12 00:00" --end "2026-11-26 00:00" \
+  --issue-step 15 --weather-cache /srv/bikeflow/data/raw/weather_ext \
+  --chunk-days 1 --lookback-minutes 125 \
+  --out /srv/bikeflow/reports/v8/failure_eval_nov12_nov25.json
+
+/srv/bikeflow/.venv/bin/bikeflow failure-gate \
+  --report-file /srv/bikeflow/reports/v8/failure_eval_nov12_nov25.json \
+  --out /srv/bikeflow/reports/v8/failure_gate.json
+
+sudo /srv/bikeflow/ops/activate-model.sh v8
+# health exposes model_version=v8 and failure_model_loaded=true
+sudo /srv/bikeflow/ops/activate-model.sh v5   # rollback
+```
+
+The default failure gate requires at least 14 evaluation day slices, top-20
+`new_any` precision ≥ 0.40, at least +5 percentage points over closest-to-boundary,
+and absolute calibration bias ≤ 0.03 at both 30 and 60 minutes. The API keeps the
+flow queue split into working stations (`about_to_fail`) and a separate
+`already_failed` bucket; `/health` reports `failure_model_loaded`.
+
 ### Backups
 
 `ops/backup.sh` dumps PostgreSQL (or copies SQLite), archives models, manifests,

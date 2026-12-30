@@ -1,0 +1,12 @@
+{
+  "rows": 248010,
+  "actual_mean_minutes": 2.352897882461548,
+  "predicted_mean_minutes": 2.584061919498267,
+  "mae_minutes": 3.294972348747528,
+  "bias_minutes": 0.23116411814191068,
+  "failing_rows": 28164,
+  "top20_rows": 2700,
+  "top20_actual_mean_minutes": 17.034875869750977,
+  "top20_predicted_mean_minutes": 40.34275940065102,
+  "top20_mae_minutes": 26.263875476098587
+}

@@ -66,10 +66,14 @@ function ForecastCard({ horizon, forecast, active }) {
         <div><dt>Docks after</dt><dd>{formatNumber(forecast.expected_docks_after, 1)}</dd></div>
         <div><dt>Risk (blocked trips)</dt><dd>{formatNumber(forecast.risk_score, 2)}</dd></div>
         <div><dt>Target bikes</dt><dd>{forecast.target_bikes ?? '—'}</dd></div>
-        <div><dt>P(empty)</dt><dd>{formatPercent(forecast.p_empty)}</dd></div>
-        <div><dt>P(full)</dt><dd>{formatPercent(forecast.p_full)}</dd></div>
+        <div><dt>P(empty at end)</dt><dd>{formatPercent(forecast.p_empty)}</dd></div>
+        <div><dt>P(full at end)</dt><dd>{formatPercent(forecast.p_full)}</dd></div>
+        <div><dt>P(new failure)</dt><dd>{formatPercent(forecast.p_new_any, 1)}</dd></div>
+        <div><dt>P(new empty)</dt><dd>{formatPercent(forecast.p_new_empty, 1)}</dd></div>
+        <div><dt>P(new full)</dt><dd>{formatPercent(forecast.p_new_full, 1)}</dd></div>
+        <div><dt>Est. outage / 4h</dt><dd>{forecast.expected_outage_minutes_4h !== null && forecast.expected_outage_minutes_4h !== undefined ? `${Math.round(forecast.expected_outage_minutes_4h)} min` : '—'}</dd></div>
         <div><dt>Off balance</dt><dd>{formatPercent(forecast.imbalance_ratio)}</dd></div>
-        <div><dt>Priority</dt><dd>{formatNumber(forecast.priority_score, 2)}</dd></div>
+        <div><dt>Priority</dt><dd>{formatNumber(forecast.failure_priority ?? forecast.priority_score, 2)}</dd></div>
       </dl>
       <p className="meta-line">
         Model <code>{forecast.model_version || '—'}</code> · issued {formatUtc(forecast.issued_at)} · target{' '}
@@ -145,6 +149,11 @@ export default function StationDetail({ detail, history, replay, activeHorizon }
         <li>
           Priority = risk + off-balance fraction (|move| / active slots). States: critical at risk ≥ 0.5 or
           off-balance ≥ 50%; warning at risk ≥ 0.05 or off-balance ≥ 25%.
+        </li>
+        <li>
+          v8 risk model: calibrated probability that a currently working station becomes empty or full at any
+          time in the horizon; already empty/full stations are listed separately and never counted as new
+          failures. Estimated outage is failed minutes in the next 4 hours.
         </li>
         {replay ? <li>Replay view: the numbers are recorded predictions, not a live recomputation.</li> : null}
       </ul>

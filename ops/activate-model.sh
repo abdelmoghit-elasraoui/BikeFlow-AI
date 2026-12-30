@@ -18,6 +18,25 @@ for horizon in (30, 60):
         path = model / f"{horizon}min_{flow}.txt"
         if not path.exists():
             raise SystemExit(f"Missing model artifact: {path}")
+if metadata.get("failure_package"):
+    failure_path = model / "failure_metadata.json"
+    if not failure_path.exists():
+        raise SystemExit(f"Missing failure metadata: {failure_path}")
+    failure = json.loads(failure_path.read_text())
+    if not failure.get("features"):
+        raise SystemExit("Failure metadata has no feature list")
+    for horizon in ("30min", "60min"):
+        for outcome in ("new_empty", "new_full", "new_any"):
+            entry = failure.get("models", {}).get(horizon, {}).get(outcome)
+            filename = entry.get("model_file") if entry else None
+            if not filename or not (model / filename).is_file():
+                raise SystemExit(f"Missing failure artifact: {horizon} {outcome}")
+    duration = failure.get("duration_model") or {}
+    if duration:
+        filename = duration.get("model_file")
+        if not filename or not (model / filename).is_file():
+            raise SystemExit(f"Missing failure duration artifact: {filename}")
+    print("validated failure package", failure.get("version"), len(failure["features"]), "features")
 print("validated", metadata.get("version"), metadata.get("dataset_hash", "")[:12])
 PY
 PREVIOUS="$(cat "$REPO/data/active_model" 2>/dev/null || echo v5)"

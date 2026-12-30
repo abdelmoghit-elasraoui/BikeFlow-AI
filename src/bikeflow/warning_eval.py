@@ -84,7 +84,8 @@ def build_availability_outcomes(
     if len(windows) == 0:
         raise ValueError("Empty window range")
     search_end = windows[-1] + pd.Timedelta(minutes=horizon + 1)
-    polls = live_list_polls(data_dir, windows[0], search_end + pd.Timedelta(days=1))
+    search_start = windows[0] - pd.Timedelta(days=1)
+    polls = live_list_polls(data_dir, search_start, search_end + pd.Timedelta(days=1))
     if not polls:
         raise FileNotFoundError(
             f"No raw snapshots between {windows[0]} and {search_end} under {data_dir}/raw/gbfs"
@@ -535,6 +536,34 @@ def _topk_metrics(frame, score_column, event_column, topk):
     return metrics
 
 
+def _topk_composition(frame, score_column, topk=20):
+    """Composition of top-K ranking: already failed vs new failure vs no event."""
+    if frame.empty:
+        return {}
+    already_counts, new_counts, none_counts, sizes = [], [], [], []
+    for _, window in frame.groupby("window_start_utc"):
+        take = min(int(topk), len(window))
+        if take == 0:
+            continue
+        top = window.nlargest(take, score_column)
+        already = top["is_empty"].astype(bool) | top["is_full"].astype(bool)
+        new = top["new_any"] & ~already
+        none = ~(already | new)
+        already_counts.append(float(already.mean()))
+        new_counts.append(float(new.mean()))
+        none_counts.append(float(none.mean()))
+        sizes.append(take)
+    if not sizes:
+        return {"topk": int(topk), "rows": 0}
+    return {
+        "topk": int(topk),
+        "rows": int(sum(sizes)),
+        "already_failed_rate": float(np.mean(already_counts)),
+        "new_failure_rate": float(np.mean(new_counts)),
+        "no_new_failure_rate": float(np.mean(none_counts)),
+    }
+
+
 def warning_metrics(scored, horizon=30, topk=(10, 20, 50)):
     total_rows = len(scored)
     frame = scored.copy()
@@ -548,6 +577,12 @@ def warning_metrics(scored, horizon=30, topk=(10, 20, 50)):
     frame["current_imbalance"] = (
         (frame.bikes - frame.docks).abs() / (frame.bikes + frame.docks).replace(0, np.nan)
     ).fillna(0.0)
+    capacity = frame.capacity.replace(0, np.nan)
+    bike_ratio = (frame.bikes / capacity).clip(lower=0.0, upper=1.0)
+    dock_ratio = (frame.docks / capacity).clip(lower=0.0, upper=1.0)
+    frame["boundary_closeness"] = (1.0 - np.minimum(bike_ratio, dock_ratio)).fillna(0.5)
+    frame["working_issue"] = (frame.bikes > 0) & (frame.docks > 0)
+    working = frame[frame["working_issue"]].copy()
     rows = len(frame)
     windows = int(frame.window_start_utc.nunique()) if rows else 0
     result = {
@@ -564,6 +599,10 @@ def warning_metrics(scored, horizon=30, topk=(10, 20, 50)):
         "event_rate_new_full": float(frame.new_full.mean()) if rows else 0.0,
         "issue_empty_rate": float(frame.is_empty.mean()) if rows else 0.0,
         "issue_full_rate": float(frame.is_full.mean()) if rows else 0.0,
+        "already_failed_rows": int(
+            (frame.is_empty.astype(bool) | frame.is_full.astype(bool)).sum()
+        ),
+        "working_issue_rows": int(len(working)),
         "flagged_rate": float(frame.flagged_any.mean()) if rows else 0.0,
         "critical_rate": float(frame.flagged_critical.mean()) if rows else 0.0,
         "mean_p_empty": float(frame.p_empty.mean()) if rows else 0.0,
@@ -589,6 +628,21 @@ def warning_metrics(scored, horizon=30, topk=(10, 20, 50)):
     result["topk_p_empty"] = _topk_metrics(frame, "p_empty", "went_empty", topk)
     result["topk_p_full"] = _topk_metrics(frame, "p_full", "went_full", topk)
     result["topk_baseline_imbalance"] = _topk_metrics(frame, "current_imbalance", "went_any", topk)
+    result["topk_priority_composition"] = _topk_composition(frame, "priority_score", topk=20)
+    # Working-stations-only new-failure evaluation and closest-to-boundary baselines.
+    result["topk_priority_working_new"] = _topk_metrics(working, "priority_score", "new_any", topk)
+    result["topk_p_empty_working_new_empty"] = _topk_metrics(working, "p_empty", "new_empty", topk)
+    result["topk_p_full_working_new_full"] = _topk_metrics(working, "p_full", "new_full", topk)
+    result["topk_boundary_new_any"] = _topk_metrics(working, "boundary_closeness", "new_any", topk)
+    result["topk_boundary_new_empty"] = _topk_metrics(
+        working, "boundary_closeness", "new_empty", topk
+    )
+    result["topk_boundary_new_full"] = _topk_metrics(
+        working, "boundary_closeness", "new_full", topk
+    )
+    result["topk_baseline_imbalance_new"] = _topk_metrics(
+        working, "current_imbalance", "new_any", topk
+    )
     # Station inventory estimate evaluated against the later GBFS snapshot at
     # the horizon end, within the matching tolerance. Missing outcomes are
     # reported as unevaluable, never counted as zero error.
