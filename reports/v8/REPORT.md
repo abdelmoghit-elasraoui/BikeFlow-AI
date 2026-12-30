@@ -203,17 +203,33 @@ failure-risk bundle and serving/queue additions are activated.
 
 ### Production deployment
 
-- Gate accepted on the 14-day VPS evaluation; branch merged to `main` and
-  GitHub Actions checks/deploy workflow run on the merge.
+- Gate accepted on the 14-day VPS evaluation; PR #34 (checks all green:
+  python, dashboard, compose) merged to `main` as `3d64ad3`.
+- The first deploy run (`52732174398`) showed the existing `sleep 3` readiness
+  check racing uvicorn startup (API was healthy immediately afterwards); deploy
+  workflow `b71b31a` now polls `/health` for up to 30 seconds. Re-run
+  `52732322639` passed both deploy and verify jobs.
 - `v8` bundle staged at `/srv/bikeflow/data/models/v8` (the identical `v5`
   flow artifacts plus the failure metadata, six classifiers, duration model and
-  updated metadata version/base-flow fields).
-- Activated through `ops/activate-model.sh v8`, which validated the failure
-  package before switching `/srv/bikeflow/data/active_model`.
-- Post-activation checks: `/health` returns `model_version=v8` and
-  `failure_model_loaded=true`; `bikeflow-api` and `bikeflow-collector` remain
-  active; `previous_model` records `v5` for rollback. Rollback command:
-  `sudo /srv/bikeflow/ops/activate-model.sh v5`.
+  updated metadata version/base-flow fields); failure artifact SHA-256 values
+  matched `reports/v8/model_manifest.json`.
+- Activated through `sudo /srv/bikeflow/ops/activate-model.sh v8`, which
+  validated the failure package (85 features) and flow artifacts before
+  switching `/srv/bikeflow/data/active_model`.
+- Post-activation `/health` (authenticated production API, PostgreSQL, auth
+  enabled): `status=ok`, `model_version=v8`,
+  `dataset_hash=d45c57612a510863...`, `model_fallback=false`,
+  `failure_model_loaded=true`, `storage=postgres`, `auth_enabled=true`.
+  `bikeflow-api` and `bikeflow-collector` are active; `active_model` is `v8`
+  and `previous_model` is `v5`.
+- Authenticated serving smoke on the live snapshot: `/queue?horizon=30`
+  returned `model_version=v8`, `failure_model_loaded=true`, 5 working and 5
+  already-failed rows; the top working station had `queue_bucket=about_to_fail`,
+  `p_new_any=0.3979`, `p_new_empty=0.3515`, `p_new_full=0.0005`,
+  `expected_outage_minutes_4h=22.4`, `failure_model_fallback=false`; the first
+  horizon-60 call returned `p_new_any=0.4302` from cache in 0.71 s (first
+  horizon-30 inference took 6.77 s while loading 125 raw polls on the 2 vCPU
+  VPS). Rollback command: `sudo /srv/bikeflow/ops/activate-model.sh v5`.
 
 ## 6. Limitations and follow-up
 
