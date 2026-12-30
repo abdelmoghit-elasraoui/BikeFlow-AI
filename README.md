@@ -1,463 +1,199 @@
 # BikeFlow AI
 
-Predictive bike-share rebalancing platform for the EHTP semester innovation project.
-The submitted roadmap is in [PLAN.md](PLAN.md). This first implementation session
-builds the data foundation only: live station archiving, a full monthly trip audit,
-station identifier matching, and a diagnostic station-time table.
+Local-first, CPU-only Citi Bike NYC short-horizon forecasting and rebalancing decision support.
+BikeFlow predicts 30- and 60-minute departures and arrivals per station, combines forecasts with live
+GBFS inventory to score shortage/surplus risk and recommend capacity-aware bike moves, and serves an
+authenticated FastAPI API and React/Leaflet dispatcher dashboard.
 
-See `reports/first-session/REPORT.md` (local-only, not pushed to GitHub) for measured results:
-1,219,444 trips scanned across both February 2026 CSV parts, 2,130 verified active
-station matches, and three successful local live polls.
+- **Repository:** `abdelmoghit-elasraoui/BikeFlow-AI`
+- **Public dashboard (Cloudflare quick tunnel, ephemeral):** https://ward-bargain-enabled-repeated.trycloudflare.com/dashboard/
+- **Current production model:** `v5` (`data/active_model` on VPS)
+- **Current status:** Sprints 1–4 complete and deployed; forecast/risk separation, v6/v7 evaluation, scheduled MLOps loop, MLflow REST logging and full-stack Compose verification completed on 30 December 2026.
 
-## Setup
+## Current status
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
+| Area | Status |
+| --- | --- |
+| Sprint 1 — data foundation, pooled LightGBM models, API, scoring, prediction logging | Complete |
+| Sprint 2 — 13-month data/weather, models v2–v5, PostgreSQL, React dashboard/replay, live correction | Complete |
+| Sprint 3 — robustness, JWT auth/roles, validation/rate limits, warning/inventory/lead-time evaluation | Complete and deployed |
+| Sprint 4 — Docker/Compose, GitHub Actions CI/CD, public tunnel, live tile proxy, backups, drift, promotion gate, rollback | Complete and deployed |
+| Post-Sprint-4 — forecast/risk separation, calibrated Poisson, rolling evaluation, v6/v7 candidates | Complete; v5 remains production (v6/v7 rejected by gate) |
+| MLOps loop — monthly label check, outcome matching, triggered retrain + promotion gate, MLflow REST, Airflow/Compose profiles | Complete |
+| December 2026 final labels / 15-month v4 retrain | Pending archive release (expected mid-January 2027) |
+
+## Architecture
+
+```text
+Citi Bike GBFS (60 s collector) ──► raw gzip snapshots (/data/bikeflow_raw/gbfs)
+                                          │
+                                          ├─► API station state / replay / risk scoring
+                                          └─► live-state features (VPS snapshots)
+
+Monthly Citi Bike trip archives ──► audited targets (30/60 min Parquet) + weather forecast caches
+                                          │
+                                          ▼
+                              Four pooled LightGBM models per version
+                              L1 point forecast + calibrated Poisson risk rate
+                                          │
+                                          ▼
+FastAPI (127.0.0.1:8000) ── JWT auth/roles, validation, rate limits, fallback, prediction log
+      │                                  │
+      ├─► PostgreSQL index (polls/errors/predictions/evaluations) or SQLite fallback
+      ├─► React/Vite/Leaflet dashboard + recorded replay + live OSM tiles via /tiles proxy
+      └─► Cloudflare quick tunnel (HTTPS) ──► public dashboard
+
+Ops: systemd services/timers, backups + SHA-256 + restore drill, drift check, MLOps monthly check,
+     GitHub Actions checks/deploy, Docker Compose profiles (postgres/api/collector/weather/prune/
+     trainer/MLflow/Airflow), MLflow REST experiment tracking, promotion gate + rollback script.
+```
+
+## Data foundation
+
+- **Live GBFS:** discovery + validation + collector with retries, raw gzip archive, poll/error index,
+  repeated-source detection; continuous polling every 60 seconds on the VPS.
+- **Historical trips:** monthly Citi Bike archives audited with SHA-256, schema and row checks; 2,130
+  matched stations verified by ID/name/coordinates; UTC + `America/New_York` DST handling; partitioned
+  Parquet 30/60-minute targets with explicit eligibility flags.
+- **Weather:** cached Open-Meteo historical **forecast** runs (no look-ahead) for training; live forecast
+  archive every 30 minutes for serving.
+- **Current targets:** `data/processed/v3` — 14 months (Oct 2025–Nov 2026), 43,335,120 30-minute rows and
+  21,667,560 60-minute rows; December 2026 will extend to `v4` when released.
+
+## Models and decision layer
+
+Model history (all comparisons on chronological held-out rows against the historical-average baseline):
+
+| Version | Changes | Result |
+| --- | --- | --- |
+| `v1` | 3-month pooled LightGBM (30/60 min × dep/arr) | first vertical slice |
+| `v2` | 13 months, L1 objective, per-key mean offset | first full-history model |
+| `v3` | + 15 hourly weather features | 60m gap closed |
+| `v4` | holidays, station context, median offset, calibration | 60m improved further |
+| `v5` | 1,200 trees; **deployed production** | 30m dep/arr `0.8659/0.8615` vs baseline `0.8958/0.8974`; 60m `1.3892/1.3941` vs `1.4682/1.4763` |
+| `v6` | 14 months (`v3`), busy shrinkage, Poisson decision models | rejected by gate |
+| `v7` | no-holiday tuned 2,000-tree candidate + calibrated Poisson + live corrections | rejected narrowly by forecast gate; risk gate accepted on Nov sample; local artifacts only |
+
+- **Point forecast:** L1 median model is the dispatcher-facing forecast and the forecast MAE gate metric.
+- **Risk layer:** calibrated Poisson mean rates (validation-only mean-ratio scale) drive `p_empty`,
+  `p_full`, expected blocked trips, capacity targets and move quantities.
+- **Live-state correction:** additive model on L1 forecast, trained on archived GBFS snapshot/trip
+  overlap; enabled only when validation improvement ≥0.5% and ≥50% windows improved.
+- **Promotion gate:** identical-row recent chronological validation; requires overall improvement, no
+  slice regression beyond 0.5%, no busy-50 regression beyond 2%, valid outputs. Separate `risk-gate`
+  checks warning precision/recall/calibration/inventory MAE.
+- **Rollback:** `/srv/bikeflow/data/active_model` + `ops/activate-model.sh`; rollback drill `v5→v4→v5`
+  verified.
+
+## Security and reliability
+
+- JWT HS256 authentication (`sub`, `role`, `iat`, `exp`, `jti`), operator/admin roles, dashboard login,
+  PBKDF2-HMAC-SHA256 password hashes (260k iterations), fail-closed env configuration, no secrets in Git.
+- Per-client rate limits: 120/min API, 10/min `/auth/token`, separate `/tiles` bucket; input validation;
+  security headers; explicit fallback/unavailable behaviour; feed/weather validation.
+- Reproducible tests: `uv run pytest -q` — **114 passed, 7 skipped** (Postgres-env store tests);
+  `uv run ruff check src tests` and `uv run ruff format --check src tests` pass.
+- Full security documentation is maintained locally in `security.md`; deployment controls are documented
+  in `ops/ubuntu-host.md`.
+
+## Quick start (local laptop)
+
+Requires Python 3.12 with [uv](https://docs.astral.sh/uv/getting-started/installation/) and Node 20 for
+the dashboard.
 
 ```sh
 uv sync --locked --extra dev
 uv run pytest -q
 uv run ruff check src tests
 uv run ruff format --check src tests
+
+cd dashboard && npm ci && npm run build && cd ..
+uv run bikeflow serve --version v5 --port 8000
+# open http://127.0.0.1:8000/dashboard/
 ```
 
-Python 3.12 and dependencies are selected by `.python-version` and `uv.lock`.
-No API key is needed. `.env.example` documents optional environment overrides;
-the CLI reads exported environment variables, not `.env` files automatically.
+No API keys are needed. `.env.example` documents optional environment overrides; the CLI reads exported
+environment variables, not `.env` files automatically. Data and models are local/gitignored.
 
-## Run and check data on your local PC
-
-```sh
-# Short validation run: one poll, prints stations/eligible/stale/raw_path.
-uv run bikeflow collect --count 1 --interval 60
-# Three polls, ~1 minute apart (respects feed TTL):
-uv run bikeflow collect --count 3 --interval 60
-
-# Continuous collection (stop with Ctrl-C):
-uv run bikeflow collect --count 0 --interval 60
-```
-
-Check what was saved:
+## Reproduce data and training
 
 ```sh
-# Coverage summary (polls, gaps, stale/invalid counts, errors):
-uv run bikeflow coverage
-
-# Newest raw snapshot + one station row:
-ls -t data/raw/gbfs/*/*/*/*.json.gz | head -1
-python3 -c "import gzip,json,glob; p=sorted(glob.glob('data/raw/gbfs/*/*/*/*.json.gz'))[-1]; b=json.load(gzip.open(p,'rt')); print(p); print(list(b.keys())); print(b['station_status']['payload']['data']['stations'][0])"
-
-# Timestamps: your fetch time vs feed time vs station time:
-python3 -c "import gzip,json,glob,datetime; p=sorted(glob.glob('data/raw/gbfs/*/*/*/*.json.gz'))[-1]; b=json.load(gzip.open(p,'rt')); st=b['station_status']; print('retrieved_at:', st['retrieved_at']); print('feed last_updated:', st['payload']['last_updated']); r=st['payload']['data']['stations'][0]; print('station:', r['station_id'], 'last_reported:', r['last_reported'])"
-
-# SQLite index (eligible=1 usable, eligible=0 closed/stale — keep but don't use):
-python3 -c "import sqlite3; db=sqlite3.connect('data/observations.sqlite'); print(db.execute('SELECT id,station_count,eligible_count FROM polls ORDER BY retrieved_at DESC LIMIT 3').fetchall())"
-
-# Tests + lint:
-uv run pytest -q
-uv run ruff check src tests
-uv run ruff format --check src tests
-```
-
-Each successful poll stores the original discovery, metadata, and
-status JSON in `data/raw/gbfs/YYYY/MM/DD/*.json.gz`. Each feed has its retrieval
-time, original feed timestamp/version/TTL, and original station reporting times.
-SQLite records retrievals, failure records, and predictions in
-`data/observations.sqlite`; station state itself stays only in the raw
-snapshots, so the database does not duplicate every station payload.
-Repeated source responses are identified, not treated
-as newly reported states. Errors are recorded separately; no missing observation
-is fabricated. Counts, duplicate IDs, operational flags, and freshness are checked.
-Closed/stale/invalid stations remain in the raw data but are not eligible for decisions.
-
-SQLite is an initial local collection store, not the final PostgreSQL service.
-Raw snapshots can be reprocessed later. Raw data, the database, environments,
-and credentials are excluded from Git.
-
-## Audit historical trips
-
-```sh
-mkdir -p data/raw/trips
-curl --fail --location --retry 3 --output data/raw/trips/202602-citibike-tripdata.zip https://s3.amazonaws.com/tripdata/202602-citibike-tripdata.zip
-# Substitute a collected raw snapshot path:
-uv run bikeflow audit-trips data/raw/trips/202602-citibike-tripdata.zip \
-  --snapshot data/raw/gbfs/YYYY/MM/DD/POLL.json.gz \
-  --report-dir reports/first-session
-```
-
-The audit streams every data CSV in the ZIP in bounded chunks. It reports schemas,
-row totals, timestamp range/problems, missing station IDs, coordinate problems,
-and an archive SHA-256. Trip times are interpreted in `America/New_York` and
-converted to UTC. Ambiguous/nonexistent DST timestamps are explicitly excluded.
-
-Station matching tests GBFS `short_name` and `station_id`, then checks names and
-coordinates within 150 metres. Ambiguous identifiers, distant coordinates,
-changed names, inactive stations, and unmatched identifiers are reported for
-review. Coordinates alone do not silently authorize a match.
-
-## Session 2: multi-month targets and baseline
-
-```sh
-# Download three months (Dec 2025-Feb 2026, ~1 GB total):
-for m in 202512 202601 202602; do
+# Monthly trip archives (example range; see docs/PROJECT_GUIDE.md for full commands)
+for m in 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610; do
   curl --fail --location --retry 3 --output data/raw/trips/$m-citibike-tripdata.zip \
     https://s3.amazonaws.com/tripdata/$m-citibike-tripdata.zip
 done
-# Build 30/60-min Parquet targets + historical-average baseline v0:
-uv run bikeflow session2 --months 202512 202601 202602
+
+# Build 13-month targets and baseline v0
+uv run bikeflow session2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 --out data/processed/v2
+
+# Extend with November 2026 archive to 14 months
+uv run bikeflow extend-targets --previous data/processed/v2 --archive data/raw/trips/202611-citibike-tripdata.zip --month 202611 --out data/processed/v3
+
+# Weather caches
+uv run bikeflow weather-fetch --start 2025-10-01 --end 2026-12-31 --cache data/raw/weather_ext
+
+# Train current production recipe (v5)
+uv run bikeflow train --version v5 --targets data/processed/v2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 --feature-groups calendar weather holiday station --weather-cache data/raw/weather_ext --offset median --trees 1200
+
+# Full details and v7 recipe: docs/PROJECT_GUIDE.md, reports/v7/REPORT.md
 ```
 
-This reuses the verified mapping (only `matched` IDs are kept), assumes each
-station operates between its first and last observed trip day, and holds out
-the final 14 days for scoring. Outputs (local-only) land in
-`data/processed/session2/`: partitioned Parquet `targets_30min/` and
-`targets_60min/` (`year=/month=/`), `station_spans.csv`, `manifest.json`,
-and `baseline_v0.json` with MAE per horizon and flow.
-
-## Sprint 1: LightGBM models and local API
-
-```sh
-# Train 4 pooled models (30/60min x arrivals/departures) and compare to baseline v0:
-uv run bikeflow train --version v1
-
-# Serve forecasts, the ranked queue, and persisted predictions:
-uv run bikeflow serve --version v1 --port 8000
-```
-
-`train` writes `data/models/v1/`: one booster per horizon/flow, `metadata.json`
-(dataset hash, station codes, feature list, params) and `metrics.json` with
-model vs baseline MAE on the untouched final 14 days, including the 50 busiest
-stations. Features are calendar-only (station, NYC weekday/hour/slot, weekend,
-day-of-year) so train and serving see the same inputs; lag features wait for
-sufficient live snapshot history.
-
-The API reads the newest collected snapshot and writes every forecast to
-`predictions` in `data/observations.sqlite` before its target window, with the
-model version and snapshot poll id. Endpoints: `/health`, `/freshness`,
-`/stations`, `/forecasts/{station_id}?horizon=30|60`, `/queue`, `/predictions`.
-Stale snapshots are flagged rather than silently served.
-
-`trip_audit.json` and `station_mapping.csv` in your local `reports/first-session/`
-contain evidence (local-only, not pushed to GitHub).
-`data/processed/station_time_diagnostic.csv` contains observed 30-minute arrival
-and departure bins for twenty busiest verified stations. It is a diagnostic,
-not a complete training dataset: absent bins are not automatically zero-filled,
-historical station operating history is unknown, and ride IDs are not deduplicated.
-
-## Sprint 2: 13-month retrain (`v2`)
-
-```sh
-# Build 13 months of targets (Oct 2025-Oct 2026) into a separate directory:
-uv run bikeflow session2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610
-
-# Train into the same targets, new version directory:
-uv run bikeflow train --version v2 --targets data/processed/v2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610
-```
-
-`v1` and `data/processed/session2/` are left untouched, so the Sprint 1
-artifacts stay reproducible. `v2` adds three things the longer history made
-necessary and possible:
-
-- **L1 objective.** MAE is minimised by the conditional median, so the model
-  is trained with `regression_l1` instead of LightGBM's default L2. Training
-  with L2 while scoring with L1 capped v2 at the per-key mean baseline.
-- **Additive per-key offset.** Each target is centred on the train-only
-  (station, weekday, slot) mean, so 31-leaf trees learn corrections rather
-  than re-deriving a 715k-key lookup table. The table ships as
-  `{horizon}min_{flow}_base.npy` and the API adds it back.
-- **Explicit unknown station code.** `station_codes` also carries live-ID
-  bridges, so its length is not the trained category count. `metadata.json`
-  now records `unknown_station_code` and the offset table covers it.
-
-The split is chronological: train before 2026-10-06, validation 6-19 October,
-untouched test 20 October-2 November.
-
-## Sprint 2: hourly weather (`v3`)
-
-```sh
-# Cache 13 months of archived hourly forecasts (Open-Meteo, no key):
-uv run bikeflow weather-fetch --start 2025-10-01 --end 2026-11-03
-
-# Train with the weather columns joined before the split:
-uv run bikeflow train --version v3 --targets data/processed/v2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 --weather
-
-# Archive the live forecast for serving (run by a systemd timer every 30 min):
-uv run bikeflow weather-collect
-```
-
-Training reads the **historical forecast** API, so it sees what a forecaster
-knew at issue time rather than the weather that was later observed. Serving
-reads `data/weather/live_forecast.parquet`, written by the timer; the API makes
-no external call on the request path, and missing hours stay empty (LightGBM
-handles missing values). `metadata.json` records the weather source, variables,
-cache path and a digest of the weather frame.
-
-## Sprint 2: feature groups (`v4`)
-
-```sh
-# Groups: calendar, weather, holiday, station. Median offset, calibrated on validation.
-uv run bikeflow train --version v4 --targets data/processed/v2 --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 --feature-groups calendar weather holiday station --weather-cache data/raw/weather_ext --offset median
-```
-
-The group list is stored in `metadata.json` and the API rebuilds the same matrix
-at serving, so a model can never be fed a different feature set than it was
-trained on. `--trees`, `--offset mean|median` and `--no-calibration` control the
-rest.
-
-## Sprint 2: live-state features and the correction model
-
-```sh
-# Build live-state features from archived snapshots (one row per station/window):
-uv run bikeflow live-features --version v2 --start 2026-11-12 --end 2026-12-01 --horizon 30 --out data/processed/live_30min.parquet
-
-# Fit the additive correction on the overlap with the trip archive:
-uv run bikeflow train-live --version v2 --live data/processed/live_30min.parquet --horizon 30 --flow departures
-```
-
-The correction is additive on top of the calendar forecast and sees the
-station's current bikes, docks, capacity, ratios and renting flag. It is only
-loaded by the API when `live_metrics.json` marks it `enabled`, which happens
-only if the blend beats the calendar forecast on a chronological holdout inside
-the overlap.
-
-The migrated snapshots on the host's second disk (`/data/gbfs`) overlap the trip
-archive on 16-24 October, which is enough to train and test the correction. On
-that holdout it improves every flow by 7.8-12.6%, but it is deployed
-**disabled**: an ablation and a snapshot-flow proxy show the gain is a seasonal
-level recalibration that would push November forecasts further above an already
-high calendar forecast. The November trip archive is what makes it transferable.
-
-
-
-## Sprint 2: PostgreSQL, retention and the dashboard
-
-```sh
-# Storage backend is chosen by one environment variable. Unset -> SQLite in data/.
-export BIKEFLOW_DATABASE_URL="postgresql://bikeflow:<password>@127.0.0.1:5432/bikeflow"
-export BIKEFLOW_PREDICTIONS_RETENTION_DAYS=30
-
-# Copy polls, errors and predictions from a SQLite file into any store URL:
-uv run bikeflow migrate-store --sqlite data/observations.sqlite --to "$BIKEFLOW_DATABASE_URL"
-
-# Delete predictions past the retention period (raw snapshots are never pruned):
-uv run bikeflow prune-predictions --days 30
-```
-
-Predictions are deduplicated on (snapshot, target window, horizon, station,
-model). The bulk endpoints (`/map`, `/queue`) log the first call per target
-window and serve later calls in the same window without logging again, so a
-60-second dashboard poll cannot grow the table without bound.
-
-### Dashboard
-
-React + Vite + Leaflet, served by the API at `/dashboard/` when built:
-
-```sh
-cd dashboard && npm install && npm run dev    # dev server, proxies the API to 127.0.0.1:8000
-cd dashboard && npm run build                 # production bundle in dashboard/dist
-uv run bikeflow serve --version v5 --port 8000  # serves the built bundle at /dashboard/
-```
-
-Risk scoring is stochastic and capacity-aware: forecast departures and arrivals
-are Poisson counts, the net change is Skellam, `risk_score` is the expected
-number of blocked departures plus blocked arrivals in the window, and the
-suggested move is `round(service-level target) − current bikes`, where the
-target is the centre of the 95% Poisson service range (a station with active
-slots below half its capacity is `degraded` / `inspect`). Priority is
-`risk_score + |move| / active slots`. The dashboard shows the
-station map coloured normal / warning / critical / degraded / unavailable, the ranked queue with recommendation and suggested quantity,
-station detail with both horizons (departures, arrivals, expected state, model
-version, issued and target timestamps, assumptions), 60-minute availability
-sparkline, loading / stale / unavailable / fallback-model states, and a recorded
-replay mode with an explicit REPLAY banner. New API endpoints:
-`/map`, `/stations/{id}`, `/stations/{id}/history`, `/replay`, and
-`/replay/{poll_id}`.
-
-## Sprint 3: evaluation, live state, decision models and new features
-
-### Rolling-origin and warning evaluation
-
-```sh
-# Six chronological folds; variants JSON controls feature groups/shrinkage/Poisson/ablation:
-uv run bikeflow rolling-eval --targets data/processed/v3 \
-  --variants reports/session-8/rolling_variants.json --folds 6 \
-  --weather-cache data/raw/weather_ext --area data/static/station_area_features.csv \
-  --events data/events/nyc_events.csv --out reports/session-8/rolling_eval.json
-
-# Score warning precision/recall/top-K/lift/calibration against archived snapshots:
-uv run bikeflow warning-eval --models data/models --version v5 --data-dir data \
-  --start 2026-11-04 --end 2026-12-01 --horizon 30 --sample-minutes 10 \
-  --weather-cache data/raw/weather_ext --out reports/session-8/warning_eval_30min.json
-uv run bikeflow warning-lead-eval --models data/models --version v5 --data-dir data \
-  --start 2026-11-10 --end 2026-11-12 --horizon 30 --lead-times 30 60 120
-
-# Withheld-station (brand-new station) evaluation:
-uv run bikeflow cold-start-eval --targets data/processed/v3 --holdout-fraction 0.15 \
-  --weather-cache data/raw/weather_ext --area data/static/station_area_features.csv \
-  --events data/events/nyc_events.csv --out reports/session-8/cold_start.json
-```
-
-Warning evaluation reads archived GBFS snapshots directly: each target window's
-issue state is the last snapshot before the window, and `went_empty`/`went_full`
-are observed from sampled snapshots inside the window. It reports flag
-precision/recall/F1, probability calibration (`mean_p_empty`, `mean_p_full` vs
-event rates), per-window top-K precision/recall/lift for priority, P(empty),
-P(full), and a naive current-imbalance baseline.
-
-### November overlap and live-state retrain
-
-```sh
-# Add 202611 to the existing 13-month targets without rescanning old months:
-uv run bikeflow extend-targets --previous data/processed/v2 \
-  --archive data/raw/trips/202611-citibike-tripdata.zip --month 202611 --out data/processed/v3
-
-# Build live features from archived snapshots (on the VPS where raw snapshots live):
-uv run bikeflow live-features --version v5 --start 2026-11-04 --end 2026-12-01 \
-  --horizon 30 --out data/processed/live_nov_30min.parquet
-uv run bikeflow live-features --version v5 --start 2026-11-04 --end 2026-12-01 \
-  --horizon 60 --out data/processed/live_nov_60min.parquet
-# Concatenate October 16-24 and November live files, then retrain and gate:
-uv run bikeflow train-live --version v5_nov_live --targets data/processed/v3 \
-  --live data/processed/live_2026_10-11_30min.parquet --horizon 30 --flow departures \
-  --weather-cache data/raw/weather_ext
-```
-
-The live feature set now includes `is_empty` and `is_full` at issue time in
-addition to bikes, docks, capacity, ratios and renting flag. November gives
-3.58M labelled 30-minute live rows (up from 0.87M); the November holdout gate
-result is in `reports/session-8/REPORT.md`.
-
-### Poisson decision models, shrinkage bins and new feature groups
-
-```sh
-# Calendar/weather groups as before, plus Poisson mean models for scoring,
-# per-hour or per-busy-quantile validation shrinkage, and tuning knobs:
-uv run bikeflow train --version v6 --targets data/processed/v3 \
-  --months 202510 202511 202512 202601 202602 202603 202604 202605 202606 202607 202608 202609 202610 202611 \
-  --feature-groups calendar weather holiday station area daylight school events \
-  --weather-cache data/raw/weather_ext --offset median --shrinkage hour --poisson \
-  --area data/static/station_area_features.csv --events data/events/nyc_events.csv \
-  --trees 1200 --num-leaves 31 --min-child-samples 40 --colsample 0.9 --learning-rate 0.05
-
-# Static neighbourhood features from free, keyless sources (PLUTO, Census ACS,
-# LEHD LODES, TIGER gazetteer, OpenStreetMap via Overpass):
-uv run bikeflow static-features --out data/static/station_area_features.csv
-
-# Major-venue sports schedule (ESPN public JSON; concerts are not in this feed):
-uv run bikeflow events-fetch --out data/events/nyc_events.csv
-```
-
-When `--poisson` is used, `metadata.json` records `decision_model`; the API
-serves the Poisson mean boosters to the scoring layer (risk, probabilities,
-targets) while the L1 boosters remain the MAE reporting models. Legacy model
-directories without `decision_model` keep serving L1 unchanged. New feature
-groups are optional (`daylight` 4, `school` 2, `area` 10, `events` 3) and old
-`v5` metadata still rebuilds the same 27-column matrix.
-
-### Sprint 3 security and robustness
-
-```sh
-# Generate a signing secret and password hashes (never store plaintext passwords):
-uv run bikeflow generate-secret
-uv run bikeflow hash-password
-
-# Configure the API host environment (mode 600, never commit):
-# BIKEFLOW_AUTH_REQUIRED=1
-# BIKEFLOW_JWT_SECRET=<48+ chars>
-# BIKEFLOW_USERS_FILE=/etc/bikeflow-users.json
-# BIKEFLOW_RATE_LIMIT_PER_MINUTE=120
-# BIKEFLOW_AUTH_RATE_LIMIT_PER_MINUTE=10
-
-# Login and call a protected route:
-TOKEN=$(curl -s -X POST localhost:8000/auth/token -H 'Content-Type: application/json'   -d '{"username":"operator","password":"<password>"}' | python3 -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
-curl -s -H "Authorization: Bearer $TOKEN" 'localhost:8000/queue?horizon=30&limit=5'
-```
-
-- Roles: `operator`/`admin` protect `/stations*`, `/forecasts/*`, `/queue`,
-  `/map`, `/replay*`, `/auth/me`; `admin` additionally protects `/predictions`
-  and `/admin/summary`. `/health`, `/freshness`, `/auth/token`, `/docs` and the
-  dashboard login page are public. The React dashboard has a sign-in screen and
-  sends the bearer token on every API call.
-- Password hashing is PBKDF2-HMAC-SHA256 (>= 100,000 iterations); users files
-  must be mode 600 and plaintext password fields are rejected. Tokens are HS256
-  JWTs (stdlib implementation, no extra dependency); the API fails closed if
-  auth is required and the secret/users configuration is missing or insecure.
-- Input validation: typed/pattern/length/bounds checks on every path/query/body
-  parameter; malformed requests return 422; missing snapshots return 503 with
-  explicit unavailable state.
-- Rate limits: per-client sliding window (default 120/min; `/auth/token` 10/min
-  separate bucket) with `Retry-After` and `X-RateLimit-*` headers.
-- Inference failure fallback: if any booster/decision/live correction raises or
-  returns non-finite values, the API serves the historical per-key baseline
-  table, sets `model_fallback: true`, and keeps `/health` honest; missing or
-  corrupt snapshots return 503 rather than fabricated observations.
-- Local development/tests only: `BIKEFLOW_AUTH_REQUIRED=0` disables auth; the
-  default is enabled and production must configure the secret and users file.
-- Feed/weather validation: station information coordinates/capacity/schema,
-  status counts/flags/timestamps, stale-feed/station flags, weather payload
-  shape/timestamps/ranges; retries on transient HTTP failures.
-- Robustness tests cover missing/corrupt snapshots, inference failures, closed
-  and new/removed stations, capacity changes, duplicate ingestion, stale feeds,
-  DST/window boundaries, leakage checks and quantity bounds.
-
-Store an evaluation summary in the configured backend for audit:
-`uv run bikeflow record-evaluation --name warning_eval_30min --file reports/sprint3/warning_eval_30min.json`.
-
-Sprint 3 completion report and the Sprint 1–3 plan compliance matrix:
-`reports/sprint3/REPORT.md`; commands: `reports/sprint3/VERIFICATION.txt`.
-
-## Sprint 4: deployment, CI/CD, Docker and MLOps
-
-```sh
-# Production image + stack (required env: POSTGRES_PASSWORD, BIKEFLOW_JWT_SECRET, BIKEFLOW_USERS_JSON)
-cp .env.docker.example .env.docker
-docker compose --env-file .env.docker config --quiet
-docker compose --env-file .env.docker up -d --build
-# Optional jobs and orchestration profiles:
-docker compose --env-file .env.docker --profile jobs run --rm trainer
-docker compose --env-file .env.docker --profile mlops up -d mlflow airflow
-
-# Backups (database + models + reports + checksums; raw snapshots opt-in):
-BIKEFLOW_BACKUP_RAW=0 ops/backup.sh
-# Drift check, experiment record, promotion gate:
-uv run bikeflow drift-check --out data/drift_latest.json
-uv run bikeflow log-experiment --version v5
-uv run bikeflow promotion-gate --candidate v5 --active v4 --targets data/processed/v3 \
-  --start 2026-11-18 --end 2026-12-02 --out reports/sprint4/promotion.json
-```
-
-- **CI/CD:** `.github/workflows/checks.yml` runs Python tests/lint, dashboard
-  build, Compose validation and Docker image build/smoke; `.github/workflows/
-  deploy.yml` builds the dashboard, syncs the VPS to `origin/main`, copies
-  `dashboard/dist`, restarts services and verifies `/health` and `/dashboard/`
-  using GitHub repository secrets (no secrets in Git).
-- **Public access:** the VPS is behind provider NAT that does not forward
-  80/443, so a Cloudflare quick tunnel (`ops/bikeflow-public.service`) provides
-  HTTPS public access to the authenticated API/dashboard; for a permanent
-  domain use a named tunnel or provider port-forward/reverse proxy with TLS.
-- **Active model & rollback:** `ops/bikeflow-api.service` reads
-  `/srv/bikeflow/data/active_model` (default `v5`); `ops/activate-model.sh
-  <version>` validates artifacts, switches atomically and restarts; previous
-  version is stored in `data/previous_model`.
-- **MLOps:** `reports/experiments/<version>.json` records params, dataset hash,
-  metrics and artifact hashes (optional MLflow logging when
-  `BIKEFLOW_MLFLOW_TRACKING_URI` is set); promotion gate compares candidate vs
-  active on identical recent chronological rows (overall improvement, slice and
-  busy50 regression caps, finite/valid outputs) and writes a versioned report +
-  evaluation record; drift checks cover freshness, station drops, stale/invalid
-  rates and weather archive age.
-- **Backups:** `ops/backup.sh` + `ops/bikeflow-backup.timer`; verified restore
-  into a temporary PostgreSQL database; raw archive backup is opt-in because
-  of size and needs an object-storage remote (`BIKEFLOW_BACKUP_REMOTE`).
-- Full detail: `reports/sprint4/REPORT.md`; commands: `reports/sprint4/VERIFICATION.txt`.
-
-## Data sources and interpretation
-
-- [Citi Bike trip data and data-use policy](https://citibikenyc.com/system-data)
-- [Monthly trip archive](https://s3.amazonaws.com/tripdata/index.html)
-- [Citi Bike GBFS discovery](https://gbfs.citibikenyc.com/gbfs/gbfs.json)
-
-Trip records provide arrivals/departures; availability snapshots provide station
-state. Net inventory changes do not identify separate trip flows. Staff servicing
-trips are excluded from the public trip data. Evaluate flow forecasts against trip
-records and station warnings against archived states. Current metadata is not proof
-of a station's historical capacity or activity.
+## MLOps loop
+
+- `bikeflow mlops-cycle --evaluate-only` (daily at 05:30 UTC via `ops/bikeflow-mlops.timer` on VPS):
+  checks S3 for next monthly trip archive, downloads/extends targets, evaluates active model on new
+  labels, matches stored predictions to new trip labels, reads drift state, writes
+  `data/mlops/state.json`.
+- `bikeflow mlops-cycle` (Compose `trainer` profile / Airflow `bikeflow_mlops` DAG): conditionally
+  trains the next candidate with the validated recipe, logs experiment (JSON + PostgreSQL + MLflow
+  when configured), runs promotion gate; activation only with explicit `--activate-if-accepted`.
+- Systemd units: `bikeflow-mlops.service` + `.timer`, plus collector, API, public tunnel, weather,
+  prune, backup and drift timers.
+- **MLflow:** optional Compose `mlflow` profile; `bikeflow log-experiment --version v5 --mlflow-uri
+  http://127.0.0.1:5000` logs params/metrics/tags/artifact SHA-256 tags via MLflow REST. The lightweight
+  JSON/PostgreSQL registry is the accepted production registry for the 3 GB VPS; production stays on
+  systemd while Compose Airflow/MLflow profiles run on a larger host. Full-stack verification:
+  `COMPOSE_ENV_FILE=.env.docker ops/verify-compose.sh` (evidence in `reports/mlops/`).
+
+## Operations and deployment
+
+- **VPS:** Sydney Ubuntu host, 2 vCPU / 3 GB RAM; API bound `127.0.0.1:8000`, PostgreSQL bound
+  `127.0.0.1:5432`; public HTTPS via Cloudflare quick tunnel (`bikeflow-public.service`) because
+  provider NAT blocks inbound 80/443 (Caddy disabled).
+- **CI/CD:** GitHub Actions `checks.yml` (Python/lint/tests, dashboard build, Compose config, Docker
+  image build + smoke) and `deploy.yml` (on push main: builds dashboard, resets VPS to `origin/main`,
+  syncs dist, restarts services, verifies `/health` + `/dashboard/`) using encrypted secrets.
+- **Backups:** `ops/backup.sh` + daily timer: PostgreSQL custom dump, models/reports/manifests,
+  `SHA256SUMS`, optional rclone/S3; verified off-host copy and restore drill (79,715 polls / 17,332
+  predictions restored). Raw snapshots remain opt-in due size.
+- **Drift:** `bikeflow drift-check` + daily timer; checks poll freshness, station count drop,
+  stale/invalid rates, weather archive age; stores `evaluations`.
+- **Live tiles:** `/tiles/{z}/{x}/{y}.png` same-origin cached OSM proxy with fallback mirror and
+  server-side User-Agent.
+- **Runbooks:** `ops/ubuntu-host.md` (deployment, security, tunnel, backups, drift, MLOps,
+  activation/rollback).
+
+## Documentation index
+
+- `PLAN.md` — original sprint plan and requirements.
+- `road_so_far.md` — chronological project history through Sprint 4.
+- `docs/PROJECT_GUIDE.md` — architecture, status, reference and reproduction guide.
+- `reports/sprint1/REPORT.md`, `reports/sprint2/REPORT.md`, `reports/sprint3/REPORT.md`,
+  `reports/sprint4/REPORT.md` — sprint evidence and metrics.
+- `reports/session-7/REPORT.md`, `reports/session-8/REPORT.md` — dashboard integration and Sprint 2/3
+  modelling/session evidence.
+- `reports/v7/REPORT.md` — forecast/risk separation, rolling evaluation, v6/v7 results and live
+  correction.
+- `reports/mlops/REPORT.md`, `reports/mlops/COMPOSE_VERIFICATION.txt` — MLOps loop, MLflow and
+  full-stack Compose verification.
+- `ops/ubuntu-host.md` — VPS operations and runbooks.
+
+## Known limits / next steps
+
+- December 2026 trip archive is not published yet (expected mid-January 2027); final 15-month `v4`
+  candidate and untouched December risk gate await it.
+- `v6` and `v7` were rejected by the forecast gate; production stays `v5`.
+- Quick tunnel URL is ephemeral; raw GBFS archive off-host backup awaits object-storage credentials;
+  direct shortage-risk classifier remains conditional on sufficient history.
+- Local-only detailed reports: `full_report_sp123.md`, `full_project_report.md`, `security.md`.
