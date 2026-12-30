@@ -413,6 +413,15 @@ class Store:
             (poll_id, int(horizon)),
         )
 
+    def predictions_between(self, start_iso, end_iso):
+        """Prediction rows whose target window is in [start_iso, end_iso)."""
+        return self._rows(
+            f"SELECT {','.join(PREDICTION_COLUMNS)} FROM predictions "
+            "WHERE target_window_utc >= ? AND target_window_utc < ? "
+            "ORDER BY target_window_utc, horizon_min",
+            (str(start_iso), str(end_iso)),
+        )
+
     def replay_moments(self, limit=50):
         moments = self._rows(
             """SELECT p.id AS poll_id, p.retrieved_at, COUNT(*) AS predictions,

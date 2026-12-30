@@ -19,7 +19,7 @@ services:
       POSTGRES_DB: bikeflow
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U bikeflow -d bikeflow"]
       interval: 10s
@@ -29,6 +29,8 @@ services:
 
   api:
     build: .
+    image: bikeflow-ai:compose
+    command: ["/bin/sh", "-c", "V=$$(cat /app/data/active_model 2>/dev/null || echo v5); exec bikeflow serve --version \"$$V\" --host 0.0.0.0 --port 8000"]
     environment: *bikeflow-env
     volumes:
       - ./data:/app/data
@@ -41,6 +43,7 @@ services:
 
   collector:
     build: .
+    image: bikeflow-ai:compose
     command: ["bikeflow", "collect", "--count", "0", "--interval", "60"]
     environment: *bikeflow-env
     volumes:
@@ -48,18 +51,24 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
   weather:
     build: .
+    image: bikeflow-ai:compose
     command: ["sh", "-c", "while true; do bikeflow weather-collect; sleep 1800; done"]
     environment: *bikeflow-env
     volumes:
       - ./data:/app/data
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
   prune:
     build: .
+    image: bikeflow-ai:compose
     command: ["sh", "-c", "while true; do bikeflow prune-predictions; sleep 86400; done"]
     environment: *bikeflow-env
     volumes:
@@ -67,19 +76,26 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
   trainer:
     build: .
+    image: bikeflow-ai:compose
     profiles: ["jobs"]
-    command: ["bikeflow", "train", "--version", "${BIKEFLOW_TRAIN_VERSION:-v6}", "--targets", "/app/data/processed/v3", "--months", "202510", "202511", "202512", "202601", "202602", "202603", "202604", "202605", "202606", "202607", "202608", "202609", "202610", "202611", "--feature-groups", "calendar", "weather", "station", "--weather-cache", "/app/data/raw/weather_ext", "--offset", "median", "--shrinkage", "busy", "--poisson", "--trees", "1200", "--num-leaves", "63", "--min-child-samples", "80", "--colsample", "0.8", "--learning-rate", "0.05"]
-    environment: *bikeflow-env
+    command: ["bikeflow", "--data-dir", "/app/data", "mlops-cycle", "--models", "/app/data/models", "--mapping", "/app/reports/first-session/station_mapping.csv", "--weather-cache", "/app/data/raw/weather_ext", "--reports-dir", "/app/reports", "--state-out", "/app/data/mlops/state.json", "--trees", "${BIKEFLOW_MLOPS_TREES:-1200}", "--num-leaves", "63", "--min-child-samples", "80", "--colsample", "0.8"]
+    environment:
+      <<: *bikeflow-env
+      BIKEFLOW_MLFLOW_TRACKING_URI: ${BIKEFLOW_MLFLOW_TRACKING_URI:-}
     volumes:
       - ./data:/app/data
       - ./reports:/app/reports
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      disable: true
 
   mlflow:
     image: ghcr.io/mlflow/mlflow:v2.16.2
@@ -100,12 +116,16 @@ services:
       <<: *bikeflow-env
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
       AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
-      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/airflow.db
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "False"
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-bikeflow-compose-local-secret}
+      BIKEFLOW_MLFLOW_TRACKING_URI: ${BIKEFLOW_MLFLOW_TRACKING_URI:-http://mlflow:5000}
+      BIKEFLOW_MLOPS_TREES: ${BIKEFLOW_MLOPS_TREES:-1200}
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ./data:/app/data
+      - ./reports:/app/reports
       - airflow:/opt/airflow
     ports:
       - "127.0.0.1:8080:8080"

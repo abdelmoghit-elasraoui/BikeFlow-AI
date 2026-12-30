@@ -291,6 +291,7 @@ def create_app(
                 base_tables[(horizon, flow)] = table
     decision_models = {}
     decision_tables = {}
+    decision_calibrations = {}
     decision_meta = metadata.get("decision_model") or {}
     if decision_meta.get("objective") == "poisson":
         for horizon in (30, 60):
@@ -304,6 +305,12 @@ def create_app(
                     try:
                         decision_models[(horizon, flow)] = lgb.Booster(model_file=str(model_path))
                         decision_tables[(horizon, flow)] = table
+                        cal_entry = entry.get("calibration")
+                        decision_calibrations[(horizon, flow)] = (
+                            float(cal_entry.get("scale", 1.0))
+                            if isinstance(cal_entry, dict)
+                            else 1.0
+                        )
                     except Exception as error:
                         LOGGER.warning("Could not load decision model %s: %s", model_path, error)
     # The live-state correction is additive on top of the calendar forecast and
@@ -329,6 +336,7 @@ def create_app(
     app.state.models = models
     app.state.decision_models = decision_models
     app.state.decision_tables = decision_tables
+    app.state.decision_calibrations = decision_calibrations
     app.state.base_tables = base_tables
     app.state.live_models = live_models
     app.state.auth = auth_manager
@@ -382,7 +390,8 @@ def create_app(
             context=context_frame,
             events=events_frame,
         )
-        predictions = {}
+        forecast_predictions = {}
+        scoring_predictions = {}
         used_fallback = False
         slot = (
             frame.minute_slot.to_numpy(np.int64) // 30
@@ -398,15 +407,13 @@ def create_app(
             booster = models[(horizon, flow)]
             table = base_tables.get((horizon, flow))
             decision = decision_models.get((horizon, flow))
+            # 1. Point forecast (L1 median, or baseline fallback): this is what
+            #    the dashboard displays and what forecast MAE evaluates.
             try:
-                if decision is not None:
-                    raw = poisson_predict(
-                        decision, frame, model_features, decision_tables[(horizon, flow)][key]
-                    )
-                elif booster is None:
+                if booster is None:
                     if table is None:
                         raise HTTPException(503, f"No {flow} model or baseline table available")
-                    raw = table[key].astype(np.float64)
+                    forecast_raw = table[key].astype(np.float64)
                     used_fallback = True
                 else:
                     # Shrinkage is fitted on validation; 1.0 reproduces the raw model.
@@ -420,20 +427,13 @@ def create_app(
                     if table is not None:
                         # The booster predicts the correction around the per-key
                         # offset, so the level has to be added back here.
-                        raw = table[key] + weight * correction
+                        forecast_raw = table[key] + weight * correction
                     else:
-                        raw = weight * correction
-                correction_model = live_models.get((horizon, flow))
-                if correction_model is not None:
-                    # The correction sees the calendar forecast and the state of
-                    # the station as the snapshot reports it right now.
-                    serving_features(frame, stations)
-                    frame["calendar"] = raw
-                    raw = raw + correction_model["booster"].predict(
-                        frame[correction_model["features"]]
-                    )
-                raw = np.asarray(raw, dtype=np.float64)
-                if raw.shape != (len(station_ids),) or not np.all(np.isfinite(raw)):
+                        forecast_raw = weight * correction
+                forecast_raw = np.asarray(forecast_raw, dtype=np.float64)
+                if forecast_raw.shape != (len(station_ids),) or not np.all(
+                    np.isfinite(forecast_raw)
+                ):
                     raise ValueError("non-finite or mis-shaped forecast")
             except HTTPException:
                 raise
@@ -448,9 +448,44 @@ def create_app(
                 if not np.all(np.isfinite(baseline)):
                     raise HTTPException(503, f"Baseline table invalid for {flow}") from error
                 LOGGER.warning("Forecast fallback (%s %s): %s", horizon, flow, error)
-                raw = baseline
+                forecast_raw = baseline
                 used_fallback = True
-            predictions[flow] = raw
+
+            # 2. Calibrated Poisson mean rate for the risk/decision layer only.
+            if decision is not None:
+                try:
+                    decision_raw = poisson_predict(
+                        decision,
+                        frame,
+                        model_features,
+                        decision_tables[(horizon, flow)][key],
+                        scale=decision_calibrations.get((horizon, flow), 1.0),
+                    )
+                    decision_raw = np.asarray(decision_raw, dtype=np.float64)
+                    if decision_raw.shape != (len(station_ids),) or not np.all(
+                        np.isfinite(decision_raw)
+                    ):
+                        raise ValueError("non-finite or mis-shaped decision forecast")
+                except Exception as error:
+                    LOGGER.warning("Decision model fallback (%s %s): %s", horizon, flow, error)
+                    decision_raw = forecast_raw.copy()
+                    used_fallback = True
+            else:
+                decision_raw = forecast_raw.copy()
+
+            correction_model = live_models.get((horizon, flow))
+            if correction_model is not None:
+                # The live correction was trained on L1 point-forecast residuals;
+                # apply it to the displayed forecast only. The calibrated Poisson
+                # decision rates stay on their own validation-calibrated scale.
+                serving_features(frame, stations)
+                live_features = correction_model["features"]
+                frame["calendar"] = forecast_raw
+                forecast_raw = forecast_raw + correction_model["booster"].predict(
+                    frame[live_features]
+                )
+            forecast_predictions[flow] = forecast_raw
+            scoring_predictions[flow] = decision_raw
         issued = utc_now()
         rows = []
         results = []
@@ -458,12 +493,20 @@ def create_app(
             pd.Timestamp.now(tz="UTC") - pd.Timestamp(snapshot["retrieved_at"])
         ).total_seconds() > 600
         # Trips cannot be negative; regression can emit small negatives.
-        dep_values = [max(0.0, float(value)) for value in predictions["departures"]]
-        arr_values = [max(0.0, float(value)) for value in predictions["arrivals"]]
+        dep_values = [max(0.0, float(value)) for value in forecast_predictions["departures"]]
+        arr_values = [max(0.0, float(value)) for value in forecast_predictions["arrivals"]]
+        scoring_dep = [max(0.0, float(value)) for value in scoring_predictions["departures"]]
+        scoring_arr = [max(0.0, float(value)) for value in scoring_predictions["arrivals"]]
         states_list = [stations.get(station_id, {}) for station_id in station_ids]
-        assessments = assess_stations(states_list, dep_values, arr_values)
-        for station_id, dep, arr, state, assessment in zip(
-            station_ids, dep_values, arr_values, states_list, assessments
+        assessments = assess_stations(states_list, scoring_dep, scoring_arr)
+        for station_id, dep, arr, scoring_d, scoring_a, state, assessment in zip(
+            station_ids,
+            dep_values,
+            arr_values,
+            scoring_dep,
+            scoring_arr,
+            states_list,
+            assessments,
         ):
             bikes = assessment["bikes"]
             docks = assessment["docks"]
@@ -500,6 +543,8 @@ def create_app(
                     "snapshot_stale": stale,
                     "forecast_departures": dep,
                     "forecast_arrivals": arr,
+                    "decision_departures": round(scoring_d, 4),
+                    "decision_arrivals": round(scoring_a, 4),
                     "current_bikes": bikes,
                     "current_docks": docks,
                     "expected_bikes_after": round(expected_bikes, 2),

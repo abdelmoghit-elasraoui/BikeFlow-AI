@@ -66,6 +66,9 @@ def main():
     train.add_argument("--learning-rate", type=float, default=0.05)
     train.add_argument("--offset", choices=("mean", "median"), default="mean")
     train.add_argument("--shrinkage", choices=("global", "hour", "busy"), default="global")
+    train.add_argument("--val-days", type=int, default=14)
+    train.add_argument("--test-days", type=int, default=14)
+    train.add_argument("--early-stopping", type=int, default=50)
     train.add_argument(
         "--poisson", action="store_true", help="Also train Poisson mean models for scoring"
     )
@@ -97,6 +100,8 @@ def main():
     train_live.add_argument("--flow", choices=("departures", "arrivals"), default="departures")
     train_live.add_argument("--weather-cache", type=Path, default=Path("data/raw/weather_ext"))
     train_live.add_argument("--events", type=Path, default=None)
+    train_live.add_argument("--min-improvement-pct", type=float, default=0.5)
+    train_live.add_argument("--min-windows-improved-pct", type=float, default=50.0)
     weather_fetch = sub.add_parser(
         "weather-fetch", help="Cache historical hourly forecasts for training"
     )
@@ -278,8 +283,55 @@ def main():
     promotion.add_argument("--min-improvement-pct", type=float, default=0.0)
     promotion.add_argument("--max-regression-pct", type=float, default=0.5)
     promotion.add_argument("--max-busy-regression-pct", type=float, default=2.0)
+    promotion.add_argument("--candidate-risk-file", type=Path, default=None)
+    promotion.add_argument("--active-risk-file", type=Path, default=None)
     promotion.add_argument("--store", default=None)
     promotion.add_argument("--out", type=Path, default=None)
+
+    risk = sub.add_parser(
+        "risk-gate", help="Compare warning/risk evaluation reports for candidate vs active"
+    )
+    risk.add_argument("--candidate-file", type=Path, required=True)
+    risk.add_argument("--active-file", type=Path, required=True)
+    risk.add_argument("--max-precision-regression-pct", type=float, default=2.0)
+    risk.add_argument("--max-recall-regression-pct", type=float, default=2.0)
+    risk.add_argument("--max-inventory-regression-pct", type=float, default=2.0)
+    risk.add_argument("--max-calibration-error-inflation-pct", type=float, default=5.0)
+    risk.add_argument("--out", type=Path, default=None)
+
+    mlops = sub.add_parser(
+        "mlops-cycle",
+        help="Check monthly labels, evaluate outcomes, trigger retraining and promotion gate",
+    )
+    mlops.add_argument("--models", type=Path, default=None)
+    mlops.add_argument("--targets-root", type=Path, default=None)
+    mlops.add_argument("--previous-targets", type=Path, default=None)
+    mlops.add_argument("--archive-dir", type=Path, default=None)
+    mlops.add_argument("--weather-cache", type=Path, default=None)
+    mlops.add_argument("--mapping", type=Path, default=None)
+    mlops.add_argument("--reports-dir", type=Path, default=None)
+    mlops.add_argument("--state-out", type=Path, default=None)
+    mlops.add_argument("--active-version", default=None)
+    mlops.add_argument("--candidate-version", default=None)
+    mlops.add_argument("--s3-base", default=None)
+    mlops.add_argument("--eval-days", type=int, default=14)
+    mlops.add_argument("--gate-days", type=int, default=14)
+    mlops.add_argument("--store", default=None)
+    mlops.add_argument("--trees", type=int, default=1200)
+    mlops.add_argument("--num-leaves", type=int, default=63)
+    mlops.add_argument("--min-child-samples", type=int, default=80)
+    mlops.add_argument("--colsample", type=float, default=0.8)
+    mlops.add_argument("--val-days", type=int, default=14)
+    mlops.add_argument("--test-days", type=int, default=14)
+    mlops.add_argument("--early-stopping", type=int, default=50)
+    mlops.add_argument("--skip-evaluate", action="store_true")
+    mlops.add_argument("--evaluate-only", action="store_true")
+    mlops.add_argument("--skip-download", action="store_true")
+    mlops.add_argument("--skip-weather-fetch", action="store_true")
+    mlops.add_argument("--force-retrain", action="store_true")
+    mlops.add_argument("--candidate-risk-file", type=Path, default=None)
+    mlops.add_argument("--active-risk-file", type=Path, default=None)
+    mlops.add_argument("--activate-if-accepted", action="store_true")
 
     serve = sub.add_parser("serve", help="Serve forecasts and the ranked queue")
     serve.add_argument("--version", default="v1")
@@ -344,6 +396,9 @@ def main():
                         "colsample_bytree": args.colsample,
                         "learning_rate": args.learning_rate,
                     },
+                    val_days=args.val_days,
+                    test_days=args.test_days,
+                    early_stopping=args.early_stopping,
                 ),
                 indent=2,
                 default=str,
@@ -409,6 +464,8 @@ def main():
                     weather_cache=args.weather_cache,
                     event_path=args.events,
                     data_dir=args.data_dir,
+                    min_improvement_pct=args.min_improvement_pct,
+                    min_windows_improved_pct=args.min_windows_improved_pct,
                 ),
                 indent=2,
                 default=str,
@@ -601,6 +658,14 @@ def main():
             min_improvement_pct=args.min_improvement_pct,
             max_regression_pct=args.max_regression_pct,
             max_busy_regression_pct=args.max_busy_regression_pct,
+            candidate_risk_metrics=(
+                json.loads(args.candidate_risk_file.read_text())
+                if args.candidate_risk_file
+                else None
+            ),
+            active_risk_metrics=(
+                json.loads(args.active_risk_file.read_text()) if args.active_risk_file else None
+            ),
             out_path=args.out,
             store_url=args.store,
         )
@@ -608,12 +673,73 @@ def main():
             json.dumps(
                 {
                     "accepted": result["accepted"],
+                    "forecast_accepted": result["forecast_accepted"],
+                    "risk_accepted": result["risk_accepted"],
                     "checks": result["checks"],
                     "mean_improvement_pct": result["mean_improvement_pct"],
                 },
                 indent=2,
             )
         )
+    if args.command == "risk-gate":
+        from .monitoring import risk_gate
+
+        candidate_metrics = json.loads(args.candidate_file.read_text())
+        active_metrics = json.loads(args.active_file.read_text())
+        result = risk_gate(
+            candidate_metrics,
+            active_metrics,
+            max_precision_regression_pct=args.max_precision_regression_pct,
+            max_recall_regression_pct=args.max_recall_regression_pct,
+            max_inventory_regression_pct=args.max_inventory_regression_pct,
+            max_calibration_error_inflation_pct=args.max_calibration_error_inflation_pct,
+        )
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(result, indent=2, default=str) + "\n")
+        print(
+            json.dumps(
+                {"accepted": result["accepted"], "checks": result["checks"]},
+                indent=2,
+                default=str,
+            )
+        )
+    if args.command == "mlops-cycle":
+        from .mlops import S3_TRIPDATA_BASE, mlops_cycle
+
+        result = mlops_cycle(
+            data_dir=args.data_dir,
+            models_dir=args.models,
+            processed_root=args.targets_root,
+            previous_targets=args.previous_targets,
+            archive_dir=args.archive_dir,
+            weather_cache=args.weather_cache,
+            mapping_path=args.mapping,
+            reports_dir=args.reports_dir or Path("reports"),
+            state_out=args.state_out,
+            active_version=args.active_version,
+            candidate_version=args.candidate_version,
+            s3_base=args.s3_base or S3_TRIPDATA_BASE,
+            eval_days=args.eval_days,
+            fetch_weather=not args.skip_weather_fetch,
+            skip_download=args.skip_download,
+            store_url=args.store,
+            force_retrain=args.force_retrain,
+            skip_evaluate=args.skip_evaluate,
+            evaluate_only=args.evaluate_only,
+            trees=args.trees,
+            num_leaves=args.num_leaves,
+            min_child_samples=args.min_child_samples,
+            colsample=args.colsample,
+            val_days=args.val_days,
+            test_days=args.test_days,
+            early_stopping=args.early_stopping,
+            gate_days=args.gate_days,
+            candidate_risk_file=args.candidate_risk_file,
+            active_risk_file=args.active_risk_file,
+            activate_if_accepted=args.activate_if_accepted,
+        )
+        print(json.dumps(result, indent=2, default=str))
     if args.command == "serve":
         import uvicorn
 

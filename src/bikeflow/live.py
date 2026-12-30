@@ -202,7 +202,11 @@ def _context_from_metadata(metadata):
 
 
 def _calendar_prediction(frame, models_dir, horizon, flow):
-    """The deployed forecast used by scoring, and the historical offset alone."""
+    """Point forecast used for the live correction, plus the offset baseline.
+
+    Lives on the L1 point-forecast path even when a calibrated Poisson decision
+    model exists; the Poisson rates are used by the risk/scoring layer only.
+    """
     models_dir = Path(models_dir)
     metadata_path = models_dir / "metadata.json"
     metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
@@ -217,20 +221,6 @@ def _calendar_prediction(frame, models_dir, horizon, flow):
     # Unseen stations have no key of their own; the table's tail holds the
     # global mean, and the index is clamped for the same reason.
     base = table[np.minimum(key, len(table) - 1)]
-    decision = (
-        (metadata.get("decision_model") or {}).get("models", {}).get(f"{horizon}min", {}).get(flow)
-    )
-    if decision:
-        decision_path = models_dir / decision["model_file"]
-        decision_base_path = models_dir / decision["base_file"]
-        if decision_path.exists() and decision_base_path.exists():
-            decision_booster = lgb.Booster(model_file=str(decision_path))
-            decision_table = np.load(decision_base_path)
-            decision_base = decision_table[np.minimum(key, len(decision_table) - 1)]
-            raw = np.asarray(decision_base, dtype=np.float64) * np.exp(
-                decision_booster.predict(frame[features], raw_score=True)
-            )
-            return raw, base
     booster = lgb.Booster(model_file=str(models_dir / f"{horizon}min_{flow}.txt"))
     raw = booster.predict(frame[features])
     calibration = (metadata.get("calibration") or {}).get(f"{horizon}min", {}).get(flow, 1.0)
@@ -257,12 +247,15 @@ def train_live_correction(
     weather_cache=Path("data/raw/weather_ext"),
     event_path=None,
     data_dir=Path("data"),
+    min_improvement_pct=0.5,
+    min_windows_improved_pct=50.0,
 ):
     """Fit the additive correction on the labelled overlap, and gate it.
 
     Promotion is decided on a chronological holdout inside the overlap: the
     artifact is written either way, but ``enabled`` is only true when the blend
-    beats the calendar forecast. Serving reads that flag.
+    improves MAE by at least ``min_improvement_pct`` and helps at least
+    ``min_windows_improved_pct`` percent of validation windows.
     """
     version_dir = Path(models_dir) / version
     metadata = json.loads((version_dir / "metadata.json").read_text())
@@ -343,6 +336,9 @@ def train_live_correction(
         f"Live {horizon}min {flow}: train {int(train_mask.sum()):,} | "
         f"validation {int(val_mask.sum()):,} from {pd.Timestamp(validation_start)}"
     )
+    from .model import _iteration_logger
+
+    log(f"Live {horizon}min {flow}: fitting correction")
 
     settings = {
         "n_estimators": 400,
@@ -375,7 +371,11 @@ def train_live_correction(
         ],
         eval_metric="l1",
         categorical_feature=["station_code"],
-        callbacks=[lgb.early_stopping(30, verbose=False), lgb.log_evaluation(0)],
+        callbacks=[
+            lgb.early_stopping(30, verbose=False),
+            lgb.log_evaluation(0),
+            _iteration_logger(f"Live {horizon}min {flow}"),
+        ],
     )
     correction = booster.predict(merged.loc[val_mask, CORRECTION_FEATURES])
     blended = calendar[val_mask] + correction
@@ -405,9 +405,15 @@ def train_live_correction(
         if comparison["mae_calendar"]
         else None
     )
-    comparison["enabled"] = bool(comparison["mae_blended"] < comparison["mae_calendar"])
     comparison["windows_improved_pct"] = float(
         (per_window.blended_err < per_window.calendar_err).mean() * 100
+    )
+    comparison["min_improvement_pct"] = float(min_improvement_pct)
+    comparison["min_windows_improved_pct"] = float(min_windows_improved_pct)
+    comparison["enabled"] = bool(
+        comparison["improvement_pct"] is not None
+        and comparison["improvement_pct"] >= float(min_improvement_pct)
+        and comparison["windows_improved_pct"] >= float(min_windows_improved_pct)
     )
     gain = (
         "n/a" if comparison["improvement_pct"] is None else f"{comparison['improvement_pct']:+.2f}%"

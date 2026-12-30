@@ -1,0 +1,34 @@
+[
+  {
+    "name": "base_global",
+    "feature_groups": ["calendar", "weather", "holiday", "station"],
+    "shrinkage": "global",
+    "poisson": false,
+    "offset_statistic": "median",
+    "trees": 50,
+    "early_stopping": 50
+  },
+  {
+    "name": "base_busy",
+    "feature_groups": ["calendar", "weather", "holiday", "station"],
+    "shrinkage": "busy",
+    "poisson": false,
+    "offset_statistic": "median",
+    "trees": 50,
+    "early_stopping": 50
+  },
+  {
+    "name": "no_holiday_tuned",
+    "feature_groups": ["calendar", "weather", "station"],
+    "shrinkage": "busy",
+    "poisson": true,
+    "offset_statistic": "median",
+    "trees": 50,
+    "early_stopping": 50,
+    "params": {
+      "num_leaves": 63,
+      "min_child_samples": 80,
+      "colsample_bytree": 0.8
+    }
+  }
+]

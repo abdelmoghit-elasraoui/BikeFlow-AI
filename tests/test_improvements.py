@@ -259,6 +259,14 @@ def test_training_poisson_decision_and_shrinkage_hour(tiny_dataset, tmp_path):
             assert (version_dir / f"{horizon}min_{flow}_poisson.txt").exists()
             assert (version_dir / f"{horizon}min_{flow}_poisson_base.npy").exists()
     assert isinstance(metadata["calibration"]["30min"]["departures"], dict)
+    for horizon in (30, 60):
+        for flow in ("departures", "arrivals"):
+            calibration = metadata["decision_model"]["models"][f"{horizon}min"][flow]["calibration"]
+            assert calibration["method"] == "validation_mean_ratio"
+            assert 0.5 <= calibration["scale"] <= 2.0
+            assert result["metrics"]["horizons"][f"{horizon}min"]["flows"][flow][
+                "poisson_calibration_scale"
+            ] == pytest.approx(calibration["scale"])
 
 
 def test_api_uses_poisson_decision_model(tiny_dataset, tmp_path):
@@ -292,6 +300,21 @@ def test_api_uses_poisson_decision_model(tiny_dataset, tmp_path):
     body = forecast.json()
     assert body["forecast_departures"] >= 0
     assert body["forecast_arrivals"] >= 0
+    assert body["decision_departures"] >= 0
+    # Changing the decision-layer calibration must not change the L1 point
+    # forecast shown to the dispatcher; it only moves the risk/scoring layer.
+    metadata_path = tmp_path / "models" / "vpois" / "metadata.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["decision_model"]["models"]["30min"]["departures"]["calibration"]["scale"] = 1000.0
+    metadata_path.write_text(json.dumps(metadata))
+    changed = (
+        TestClient(create_app(tmp_path / "models" / "vpois", data_dir))
+        .get("/forecasts/a?horizon=30")
+        .json()
+    )
+    assert changed["forecast_departures"] == pytest.approx(body["forecast_departures"])
+    assert changed["decision_departures"] > body["decision_departures"]
+    assert changed["risk_score"] >= body["risk_score"]
 
 
 # -- rolling evaluation and warning evaluation ----------------------------------
